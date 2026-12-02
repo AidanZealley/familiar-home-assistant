@@ -1,6 +1,6 @@
 # Familiar for Home Assistant
 
-Makes a [Familiar](https://github.com/OWNER/familiar), a self-hosted AI assistant, Home Assistant's
+Makes a [Familiar](https://github.com/AidanZealley/familiar), a self-hosted AI assistant, Home Assistant's
 conversation agent. Home Assistant transcribes what you say, hands the text to your Familiar and speaks
 its reply as it streams in. It also tells the Familiar which area the voice satellite is in, so "turn
 the light off" can mean the room you are standing in.
