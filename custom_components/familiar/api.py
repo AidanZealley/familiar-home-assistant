@@ -1,0 +1,76 @@
+"""HTTP client for a Familiar daemon. All requests to the daemon go through here."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import json
+from typing import Any
+
+import aiohttp
+
+# Home Assistant's voice pipeline gives up after 300 s; stop just before so we can
+# still speak an error instead of being cut off.
+TURN_TIMEOUT = aiohttp.ClientTimeout(total=290)
+LIST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+
+
+class FamiliarError(Exception):
+    """The daemon could not be reached or answered with an error."""
+
+
+class FamiliarClient:
+    """Talk to one Familiar daemon at a base URL."""
+
+    def __init__(self, session: aiohttp.ClientSession, base_url: str) -> None:
+        """Store the session and base URL."""
+        self._session = session
+        self._base_url = base_url.rstrip("/")
+
+    @asynccontextmanager
+    async def _request(
+        self, method: str, path: str, timeout: aiohttp.ClientTimeout, **kwargs: Any
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        """Send a request and raise FamiliarError on a non-2xx status.
+
+        No auth yet: the daemon trusts callers by network. Add headers here later.
+        """
+        async with self._session.request(
+            method, f"{self._base_url}{path}", timeout=timeout, **kwargs
+        ) as resp:
+            if not 200 <= resp.status < 300:
+                try:
+                    message = (await resp.json(content_type=None))["error"]
+                except (ValueError, KeyError, TypeError, aiohttp.ClientError):
+                    message = f"HTTP {resp.status}"
+                raise FamiliarError(message)
+            yield resp
+
+    async def list_familiars(self) -> list[dict[str, Any]]:
+        """Return the daemon's Familiars, each with at least `id` and `name`."""
+        try:
+            async with self._request("GET", "/api/familiars", LIST_TIMEOUT) as resp:
+                familiars = await resp.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise FamiliarError(str(err) or type(err).__name__) from err
+        if not isinstance(familiars, list):
+            raise FamiliarError("Unexpected response from /api/familiars")
+        return familiars
+
+    async def stream_turn(self, body: dict[str, Any]) -> AsyncIterator[str]:
+        """Post one voice turn and yield each `say` text as it arrives."""
+        try:
+            async with self._request(
+                "POST", "/api/voice/turns", TURN_TIMEOUT, json=body
+            ) as resp:
+                async for raw in resp.content:
+                    if not (line := raw.strip()):
+                        continue
+                    event = json.loads(line)
+                    if event.get("type") == "say" and event.get("text"):
+                        yield event["text"]
+                    elif event.get("type") == "done":
+                        return
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise FamiliarError(str(err) or type(err).__name__) from err
+        raise FamiliarError("Reply ended without a done line")

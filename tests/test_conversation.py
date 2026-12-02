@@ -1,0 +1,178 @@
+"""Tests for the conversation agent."""
+
+import json
+
+import aiohttp
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from homeassistant.components import conversation
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+)
+
+from custom_components.familiar.conversation import ERROR_SPEECH
+
+from .conftest import BASE_URL
+
+TURNS_URL = f"{BASE_URL}/api/voice/turns"
+ENTITY_ID = "conversation.wren"
+
+
+def ndjson(*events: dict) -> str:
+    """Encode events as NDJSON."""
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+@pytest.fixture
+async def setup_entry(hass: HomeAssistant, config_entry: MockConfigEntry, aioclient_mock):
+    """Set up the integration (after aioclient_mock, so it gets the mocked session)."""
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    return config_entry
+
+
+async def converse(hass: HomeAssistant, **kwargs) -> str:
+    """Send one turn to the Familiar and return the spoken reply."""
+    result = await conversation.async_converse(
+        hass,
+        "what temperature is the kids' room?",
+        None,
+        Context(),
+        agent_id=ENTITY_ID,
+        **kwargs,
+    )
+    return result.response.speech["plain"]["speech"]
+
+
+def sent_body(aioclient_mock) -> dict:
+    """The JSON body of the last request."""
+    return aioclient_mock.mock_calls[-1][2]
+
+
+async def test_streamed_reply(hass: HomeAssistant, setup_entry, aioclient_mock) -> None:
+    """Several say lines then done become one spoken reply."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson(
+            {"type": "say", "text": "It's 19 degrees in the kids' room."},
+            {"type": "say", "text": "The heating is off."},
+            {"type": "done", "outcome": "answered"},
+        ),
+        headers={"content-type": "application/x-ndjson"},
+    )
+
+    speech = await converse(hass)
+
+    assert speech == "It's 19 degrees in the kids' room. The heating is off."
+    body = sent_body(aioclient_mock)
+    assert body["familiar"] == 3
+    assert body["text"] == "what temperature is the kids' room?"
+    assert len(body["requestId"]) == 36
+    assert "location" not in body
+    state = hass.states.get(ENTITY_ID)
+    assert state.attributes["supported_features"] == 0
+
+
+async def test_each_turn_gets_a_new_request_id(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """Every turn has its own requestId."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson({"type": "say", "text": "Hi."}, {"type": "done", "outcome": "answered"}),
+    )
+    await converse(hass)
+    await converse(hass)
+    first, second = (call[2]["requestId"] for call in aioclient_mock.mock_calls)
+    assert first != second
+
+
+async def test_location_from_device_area(
+    hass: HomeAssistant,
+    setup_entry,
+    aioclient_mock,
+    device_registry: dr.DeviceRegistry,
+    area_registry: ar.AreaRegistry,
+) -> None:
+    """The device's area name is sent as location."""
+    area = area_registry.async_create("Kids' room")
+    device = device_registry.async_get_or_create(
+        config_entry_id=setup_entry.entry_id, identifiers={("test", "satellite")}
+    )
+    device_registry.async_update_device(device.id, area_id=area.id)
+    aioclient_mock.post(TURNS_URL, text=ndjson({"type": "done", "outcome": "answered"}))
+
+    await converse(hass, device_id=device.id)
+
+    assert sent_body(aioclient_mock)["location"] == "Kids' room"
+
+
+async def test_location_from_satellite_entity(
+    hass: HomeAssistant,
+    setup_entry,
+    aioclient_mock,
+    device_registry: dr.DeviceRegistry,
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """Without a device_id, the satellite entity's device gives the area."""
+    area = area_registry.async_create("Kitchen")
+    device = device_registry.async_get_or_create(
+        config_entry_id=setup_entry.entry_id, identifiers={("test", "satellite")}
+    )
+    device_registry.async_update_device(device.id, area_id=area.id)
+    satellite = entity_registry.async_get_or_create(
+        "assist_satellite", "test", "sat-1", device_id=device.id
+    )
+    aioclient_mock.post(TURNS_URL, text=ndjson({"type": "done", "outcome": "answered"}))
+
+    await converse(hass, satellite_id=satellite.entity_id)
+
+    assert sent_body(aioclient_mock)["location"] == "Kitchen"
+
+
+async def test_no_location_without_area(
+    hass: HomeAssistant, setup_entry, aioclient_mock, device_registry: dr.DeviceRegistry
+) -> None:
+    """A device with no area sends no location."""
+    device = device_registry.async_get_or_create(
+        config_entry_id=setup_entry.entry_id, identifiers={("test", "satellite")}
+    )
+    aioclient_mock.post(TURNS_URL, text=ndjson({"type": "done", "outcome": "answered"}))
+
+    await converse(hass, device_id=device.id)
+
+    assert "location" not in sent_body(aioclient_mock)
+
+
+@pytest.mark.parametrize(
+    "mock_kwargs",
+    [
+        {"exc": TimeoutError()},
+        {"exc": aiohttp.ClientConnectionError()},
+        {"status": 500, "json": {"error": "Familiar is asleep"}},
+        {"text": "not json\n"},
+    ],
+    ids=["timeout", "unreachable", "error_status", "malformed"],
+)
+async def test_errors_are_spoken(
+    hass: HomeAssistant, setup_entry, aioclient_mock, mock_kwargs
+) -> None:
+    """A failed request speaks a short error sentence."""
+    aioclient_mock.post(TURNS_URL, **mock_kwargs)
+
+    assert await converse(hass) == ERROR_SPEECH
+
+
+async def test_stream_cut_off_after_saying_something(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """A reply that ends without done keeps what was said and adds the error."""
+    aioclient_mock.post(TURNS_URL, text=ndjson({"type": "say", "text": "Let me check."}))
+
+    assert await converse(hass) == f"Let me check. {ERROR_SPEECH}"

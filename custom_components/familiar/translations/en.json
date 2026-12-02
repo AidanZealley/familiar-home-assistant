@@ -1,0 +1,30 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Familiar",
+        "description": "Enter the address of your Familiar daemon.",
+        "data": {
+          "base_url": "Base URL"
+        },
+        "data_description": {
+          "base_url": "For example http://100.64.0.1:3000"
+        }
+      },
+      "familiar": {
+        "title": "Choose a Familiar",
+        "description": "Pick the Familiar that should answer voice requests.",
+        "data": {
+          "familiar_id": "Familiar"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Couldn't reach the Familiar daemon at that address."
+    },
+    "abort": {
+      "already_configured": "This Familiar is already set up.",
+      "no_familiars": "The daemon has no Familiars yet."
+    }
+  }
+}

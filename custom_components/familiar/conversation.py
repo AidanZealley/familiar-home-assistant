@@ -1,0 +1,120 @@
+"""The Familiar conversation agent."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+import logging
+from typing import Literal
+from uuid import uuid4
+
+from homeassistant.components import conversation
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import MATCH_ALL
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+)
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+
+from .api import FamiliarClient, FamiliarError
+from .const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+ERROR_SPEECH = "Sorry, I couldn't get an answer."
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Add the conversation entity for this Familiar."""
+    async_add_entities([FamiliarConversationEntity(hass, entry)])
+
+
+def speaker_location(
+    hass: HomeAssistant, user_input: conversation.ConversationInput
+) -> str | None:
+    """Return the name of the area the person is speaking from, if known."""
+    device_id = user_input.device_id
+    if device_id is None and user_input.satellite_id is not None:
+        satellite = er.async_get(hass).async_get(user_input.satellite_id)
+        device_id = satellite.device_id if satellite else None
+    if device_id is None:
+        return None
+    device = dr.async_get(hass).async_get(device_id)
+    if device is None or device.area_id is None:
+        return None
+    area = ar.async_get(hass).async_get_area(device.area_id)
+    return area.name if area else None
+
+
+class FamiliarConversationEntity(conversation.ConversationEntity):
+    """Hands each spoken request to a Familiar and streams back what it says."""
+
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_supports_streaming = True
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        """Set up the entity for one Familiar."""
+        self._familiar_id: int = entry.data[CONF_FAMILIAR_ID]
+        self._client = FamiliarClient(
+            async_get_clientsession(hass), entry.data[CONF_BASE_URL]
+        )
+        self._attr_unique_id = entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="Familiar",
+        )
+
+    @property
+    def supported_languages(self) -> list[str] | Literal["*"]:
+        """The Familiar handles any language."""
+        return MATCH_ALL
+
+    async def _async_handle_message(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+    ) -> conversation.ConversationResult:
+        """Send the turn to the Familiar and stream its reply into the chat log."""
+        # user_input.extra_system_prompt is ignored for now; it could be forwarded later.
+        body = {
+            "familiar": self._familiar_id,
+            "text": user_input.text,
+            "requestId": str(uuid4()),
+        }
+        if location := speaker_location(self.hass, user_input):
+            body["location"] = location
+
+        async for _ in chat_log.async_add_delta_content_stream(
+            self.entity_id, self._reply_deltas(body)
+        ):
+            pass
+
+        return conversation.async_get_result_from_chat_log(user_input, chat_log)
+
+    async def _reply_deltas(
+        self, body: dict
+    ) -> AsyncIterator[conversation.AssistantContentDeltaDict]:
+        """Turn the Familiar's `say` lines into one assistant message."""
+        yield {"role": "assistant"}
+        said_something = False
+        try:
+            async for text in self._client.stream_turn(body):
+                yield {"content": f" {text}" if said_something else text}
+                said_something = True
+        except FamiliarError as err:
+            _LOGGER.warning("Familiar turn failed: %s", err)
+            yield {"content": f" {ERROR_SPEECH}" if said_something else ERROR_SPEECH}
+            return
+        if not said_something:
+            # Home Assistant needs some reply text to finish the turn.
+            yield {"content": ERROR_SPEECH}

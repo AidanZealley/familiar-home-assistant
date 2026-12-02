@@ -1,0 +1,34 @@
+"""Shared fixtures."""
+
+import pytest
+
+from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.familiar.const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
+
+BASE_URL = "http://100.64.0.1:3000"
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    """Let Home Assistant load custom_components/familiar."""
+    return
+
+
+@pytest.fixture(autouse=True)
+async def setup_homeassistant(hass: HomeAssistant) -> None:
+    """Set up the core integration that conversation relies on."""
+    assert await async_setup_component(hass, "homeassistant", {})
+
+
+@pytest.fixture
+def config_entry() -> MockConfigEntry:
+    """A config entry for Familiar 3, called Wren."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title="Wren",
+        unique_id=f"{BASE_URL}#3",
+        data={CONF_BASE_URL: BASE_URL, CONF_FAMILIAR_ID: 3},
+    )

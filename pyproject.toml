@@ -1,0 +1,20 @@
+[project]
+name = "familiar-home-assistant"
+version = "0.1.0"
+description = "Home Assistant conversation agent backed by a self-hosted Familiar"
+requires-python = ">=3.13"
+
+[dependency-groups]
+dev = [
+    "pytest-homeassistant-custom-component==0.13.316", # pins homeassistant==2026.2.3
+    # Requirements of HA's conversation component at that version.
+    "hassil==3.5.0",
+    "home-assistant-intents==2026.1.28",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
