@@ -10,6 +10,7 @@ from homeassistant.components import conversation
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import (
     area_registry as ar,
+    chat_session,
     device_registry as dr,
     entity_registry as er,
 )
@@ -176,3 +177,51 @@ async def test_stream_cut_off_after_saying_something(
     aioclient_mock.post(TURNS_URL, text=ndjson({"type": "say", "text": "Let me check."}))
 
     assert await converse(hass) == f"Let me check. {ERROR_SPEECH}"
+
+
+async def test_tool_calls_split_the_reply_into_messages(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """A tool line ends the message as an external tool call; the reply follows it."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson(
+            {"type": "say", "text": "Turning off the kitchen light."},
+            {"type": "tool", "id": "call-1", "name": "HassTurnOff"},
+            {"type": "say", "text": "It's off."},
+            {"type": "say", "text": "Anything else?"},
+            {"type": "done", "outcome": "answered"},
+        ),
+    )
+
+    result = await conversation.async_converse(
+        hass, "kitchen light off", None, Context(), agent_id=ENTITY_ID
+    )
+
+    assert result.response.speech["plain"]["speech"] == "It's off. Anything else?"
+    with (
+        chat_session.async_get_chat_session(hass, result.conversation_id) as session,
+        conversation.async_get_chat_log(hass, session) as chat_log,
+    ):
+        first, second = chat_log.content[-2:]
+    assert first.content == "Turning off the kitchen light."
+    assert [(call.id, call.tool_name, call.external) for call in first.tool_calls] == [
+        ("call-1", "HassTurnOff", True)
+    ]
+    assert second.content == "It's off. Anything else?"
+
+
+async def test_reply_ending_in_a_tool_call(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """With nothing said after a tool call, its message is the reply."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson(
+            {"type": "say", "text": "Turning it off."},
+            {"type": "tool", "id": "call-1", "name": "HassTurnOff"},
+            {"type": "done", "outcome": "answered"},
+        ),
+    )
+
+    assert await converse(hass) == "Turning it off."
