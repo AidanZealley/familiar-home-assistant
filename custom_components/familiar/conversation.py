@@ -15,6 +15,7 @@ from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
     entity_registry as er,
+    llm,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -104,17 +105,50 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
     async def _reply_deltas(
         self, body: dict
     ) -> AsyncIterator[conversation.AssistantContentDeltaDict]:
-        """Turn the Familiar's `say` lines into one assistant message."""
-        yield {"role": "assistant"}
+        """Turn the Familiar's lines into assistant messages, one per tool round.
+
+        Its tool calls are reported as external, so Home Assistant only logs them.
+        Text followed by a tool call also starts streaming speech straight away,
+        so what the Familiar says before acting is heard while it acts.
+        """
+        # The current message: none yet (or a tool call ended it), or one with text.
+        message: Literal["none", "spoken"] = "none"
         said_something = False
+
+        def say(text: str) -> list[conversation.AssistantContentDeltaDict]:
+            nonlocal message, said_something
+            deltas: list[conversation.AssistantContentDeltaDict] = []
+            if message == "none":
+                deltas.append({"role": "assistant"})
+            deltas.append({"content": f" {text}" if message == "spoken" else text})
+            message, said_something = "spoken", True
+            return deltas
+
         try:
-            async for text in self._client.stream_turn(body):
-                yield {"content": f" {text}" if said_something else text}
-                said_something = True
+            async for line in self._client.stream_turn(body):
+                if line["type"] == "say":
+                    for delta in say(line["text"]):
+                        yield delta
+                    continue
+                if message == "none":
+                    yield {"role": "assistant"}
+                yield {
+                    "tool_calls": [
+                        llm.ToolInput(
+                            id=line["id"],
+                            tool_name=line["name"],
+                            tool_args={},
+                            external=True,
+                        )
+                    ]
+                }
+                message = "none"
         except FamiliarError as err:
             _LOGGER.warning("Familiar turn failed: %s", err)
-            yield {"content": f" {ERROR_SPEECH}" if said_something else ERROR_SPEECH}
+            for delta in say(ERROR_SPEECH):
+                yield delta
             return
         if not said_something:
             # Home Assistant needs some reply text to finish the turn.
-            yield {"content": ERROR_SPEECH}
+            for delta in say(ERROR_SPEECH):
+                yield delta

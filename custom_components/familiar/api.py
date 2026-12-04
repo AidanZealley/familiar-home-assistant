@@ -57,8 +57,12 @@ class FamiliarClient:
             raise FamiliarError("Unexpected response from /api/familiars")
         return familiars
 
-    async def stream_turn(self, body: dict[str, Any]) -> AsyncIterator[str]:
-        """Post one voice turn and yield each `say` text as it arrives."""
+    async def stream_turn(self, body: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        """Post one voice turn and yield each `say` and `tool` line as it arrives.
+
+        A `say` line has the `text` to speak; a `tool` line the `id` and `name` of a
+        tool the Familiar calls after what it has said so far.
+        """
         try:
             async with self._request(
                 "POST", "/api/voice/turns", TURN_TIMEOUT, json=body
@@ -67,9 +71,12 @@ class FamiliarClient:
                     if not (line := raw.strip()):
                         continue
                     event = json.loads(line)
-                    if event.get("type") == "say" and event.get("text"):
-                        yield event["text"]
-                    elif event.get("type") == "done":
+                    kind = event.get("type")
+                    if (kind == "say" and event.get("text")) or (
+                        kind == "tool" and event.get("id") and event.get("name")
+                    ):
+                        yield event
+                    elif kind == "done":
                         return
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise FamiliarError(str(err) or type(err).__name__) from err
