@@ -16,6 +16,7 @@ from homeassistant.helpers import (
 )
 
 from custom_components.familiar.conversation import ERROR_SPEECH
+from custom_components.familiar.speakers import speakers
 
 from .conftest import BASE_URL
 
@@ -225,3 +226,62 @@ async def test_reply_ending_in_a_tool_call(
     )
 
     assert await converse(hass) == "Turning it off."
+
+
+async def test_answering_familiar_is_recorded_and_named(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """The Familiar the daemon routes to is kept for its voice and closes the reply."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson(
+            {"type": "familiar", "id": 7, "name": "Printy"},
+            {"type": "say", "text": "Two hours left."},
+            {"type": "say", "text": "It's on layer 40."},
+            {"type": "done", "outcome": "answered"},
+        ),
+    )
+
+    result = await conversation.async_converse(
+        hass, "ask Printy about my print", None, Context(), agent_id=ENTITY_ID
+    )
+
+    assert result.response.speech["plain"]["speech"] == (
+        "Two hours left. It's on layer 40."
+    )
+    assert speakers(hass).get(result.conversation_id) == 7
+    with (
+        chat_session.async_get_chat_session(hass, result.conversation_id) as session,
+        conversation.async_get_chat_log(hass, session) as chat_log,
+    ):
+        last = chat_log.content[-1]
+    assert [(c.tool_name, c.tool_args, c.external) for c in last.tool_calls] == [
+        ("talk_to_familiar", {"familiar": "Printy"}, True)
+    ]
+
+
+async def test_reply_ending_in_a_tool_call_names_no_familiar(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """A reply ending in a tool call has streamed already, so needs no closing call."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson(
+            {"type": "familiar", "id": 3, "name": "Wren"},
+            {"type": "say", "text": "Turning it off."},
+            {"type": "tool", "id": "call-1", "name": "HassTurnOff"},
+            {"type": "done", "outcome": "answered"},
+        ),
+    )
+
+    result = await conversation.async_converse(
+        hass, "light off", None, Context(), agent_id=ENTITY_ID
+    )
+
+    assert result.response.speech["plain"]["speech"] == "Turning it off."
+    with (
+        chat_session.async_get_chat_session(hass, result.conversation_id) as session,
+        conversation.async_get_chat_log(hass, session) as chat_log,
+    ):
+        names = [call.tool_name for call in chat_log.content[-1].tool_calls]
+    assert names == ["HassTurnOff"]

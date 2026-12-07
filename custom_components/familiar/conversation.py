@@ -23,6 +23,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import FamiliarClient, FamiliarError
 from .const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
+from .speakers import speakers
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,24 +97,33 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
             body["location"] = location
 
         async for _ in chat_log.async_add_delta_content_stream(
-            self.entity_id, self._reply_deltas(body)
+            self.entity_id, self._reply_deltas(body, chat_log.conversation_id)
         ):
             pass
 
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
 
     async def _reply_deltas(
-        self, body: dict
+        self, body: dict, conversation_id: str
     ) -> AsyncIterator[conversation.AssistantContentDeltaDict]:
         """Turn the Familiar's lines into assistant messages, one per tool round.
 
         Its tool calls are reported as external, so Home Assistant only logs them.
         Text followed by a tool call also starts streaming speech straight away,
         so what the Familiar says before acting is heard while it acts.
+
+        The Familiar answering is recorded for the text-to-speech entity. A
+        reply that ends in words is closed with a `talk_to_familiar` call naming
+        it, as text then a tool call streams speech even for a short reply. So
+        every reply is spoken while this conversation can still say who is
+        speaking, and never from a clip Home Assistant cached for another
+        Familiar. (One ending in a tool call has streamed already.)
         """
         # The current message: none yet (or a tool call ended it), or one with text.
         message: Literal["none", "spoken"] = "none"
         said_something = False
+        # The Familiar answering, once the daemon says.
+        answering: dict | None = None
 
         def say(text: str) -> list[conversation.AssistantContentDeltaDict]:
             nonlocal message, said_something
@@ -124,25 +134,37 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
             message, said_something = "spoken", True
             return deltas
 
+        def call(
+            id: str, name: str, args: dict
+        ) -> list[conversation.AssistantContentDeltaDict]:
+            nonlocal message
+            deltas: list[conversation.AssistantContentDeltaDict] = []
+            if message == "none":
+                deltas.append({"role": "assistant"})
+            deltas.append(
+                {
+                    "tool_calls": [
+                        llm.ToolInput(
+                            id=id, tool_name=name, tool_args=args, external=True
+                        )
+                    ]
+                }
+            )
+            message = "none"
+            return deltas
+
         try:
             async for line in self._client.stream_turn(body):
+                if line["type"] == "familiar":
+                    speakers(self.hass).record(conversation_id, line["id"])
+                    answering = line
+                    continue
                 if line["type"] == "say":
                     for delta in say(line["text"]):
                         yield delta
                     continue
-                if message == "none":
-                    yield {"role": "assistant"}
-                yield {
-                    "tool_calls": [
-                        llm.ToolInput(
-                            id=line["id"],
-                            tool_name=line["name"],
-                            tool_args={},
-                            external=True,
-                        )
-                    ]
-                }
-                message = "none"
+                for delta in call(line["id"], line["name"], {}):
+                    yield delta
         except FamiliarError as err:
             _LOGGER.warning("Familiar turn failed: %s", err)
             for delta in say(ERROR_SPEECH):
@@ -151,4 +173,11 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         if not said_something:
             # Home Assistant needs some reply text to finish the turn.
             for delta in say(ERROR_SPEECH):
+                yield delta
+        elif answering and message == "spoken":
+            for delta in call(
+                f"familiar-{body['requestId']}",
+                "talk_to_familiar",
+                {"familiar": answering["name"]},
+            ):
                 yield delta

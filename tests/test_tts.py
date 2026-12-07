@@ -1,0 +1,69 @@
+"""Tests for the text-to-speech entity."""
+
+from collections.abc import AsyncIterator
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from homeassistant.components import conversation, tts
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import chat_session
+
+from custom_components.familiar.speakers import speakers
+
+from .conftest import BASE_URL
+
+SPEECH_URL = f"{BASE_URL}/api/voice/speech"
+ENTITY_ID = "tts.wren_voice"
+
+
+@pytest.fixture
+async def setup_entry(hass: HomeAssistant, config_entry: MockConfigEntry, aioclient_mock):
+    """Set up the integration (after aioclient_mock, so it gets the mocked session)."""
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    return config_entry
+
+
+async def words(*parts: str) -> AsyncIterator[str]:
+    """A reply arriving in parts, as the voice pipeline streams it."""
+    for part in parts:
+        yield part
+
+
+async def spoken(stream: tts.ResultStream) -> bytes:
+    """All of a stream's audio."""
+    return b"".join([chunk async for chunk in stream.async_stream_result()])
+
+
+async def test_speaks_as_the_familiar_answering_the_conversation(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """Within a conversation, each part is spoken as the Familiar answering it."""
+    aioclient_mock.post(SPEECH_URL, content=b"mp3")
+    with (
+        chat_session.async_get_chat_session(hass) as session,
+        conversation.async_get_chat_log(hass, session) as chat_log,
+    ):
+        speakers(hass).record(chat_log.conversation_id, 7)
+        stream = tts.async_create_stream(hass, ENTITY_ID)
+        stream.async_set_message_stream(words("Two hours left.", " It's on layer 40."))
+
+    assert await spoken(stream) == b"mp3mp3"
+    assert [call[2] for call in aioclient_mock.mock_calls] == [
+        {"text": "Two hours left.", "familiar": 7},
+        {"text": "It's on layer 40.", "familiar": 7},
+    ]
+
+
+async def test_speaks_as_its_own_familiar_outside_a_conversation(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """Without a conversation, such as for tts.speak, the entry's Familiar speaks."""
+    aioclient_mock.post(SPEECH_URL, content=b"mp3")
+    stream = tts.async_create_stream(hass, ENTITY_ID)
+    stream.async_set_message("Hello.")
+
+    assert await spoken(stream) == b"mp3"
+    assert aioclient_mock.mock_calls[-1][2] == {"text": "Hello.", "familiar": 3}

@@ -10,6 +10,9 @@ dev = [
     # Requirements of HA's conversation component at that version.
     "hassil==3.5.0",
     "home-assistant-intents==2026.1.28",
+    # Requirements of HA's tts component, and the ffmpeg one it needs.
+    "mutagen==1.47.0",
+    "ha-ffmpeg==3.2.2",
 ]
 
 [tool.uv]
