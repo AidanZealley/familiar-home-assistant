@@ -6,6 +6,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.components import conversation, tts
+from homeassistant.components.tts.const import DATA_TTS_MANAGER
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import chat_session
 
@@ -62,7 +63,10 @@ async def test_speaks_as_its_own_familiar_outside_a_conversation(
 ) -> None:
     """Without a conversation, such as for tts.speak, the entry's Familiar speaks."""
     aioclient_mock.post(SPEECH_URL, content=b"mp3")
-    stream = tts.async_create_stream(hass, ENTITY_ID)
+    # Not from the file cache an earlier run left.
+    stream = hass.data[DATA_TTS_MANAGER].async_create_result_stream(
+        engine=ENTITY_ID, use_file_cache=False
+    )
     stream.async_set_message("Hello.")
 
     assert await spoken(stream) == b"mp3"
