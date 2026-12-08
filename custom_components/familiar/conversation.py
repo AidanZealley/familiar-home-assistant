@@ -121,7 +121,8 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
 
         The Familiar answering is recorded for the text-to-speech entity. Its
         acknowledgment, the daemon's first words, is followed by a
-        `talk_to_familiar` call naming it, so speech streams from the start of
+        `talk_to_familiar` call naming it, and later ones (tools it uses, that
+        it's still working) by nothing, so speech streams from the start of
         every reply: the acknowledgment is heard while the Familiar thinks, and
         all of it is spoken while this conversation can still say who is
         speaking, never from a clip Home Assistant cached for another Familiar.
@@ -168,9 +169,10 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
                     answering = line
                     continue
                 if line["type"] == "ack":
+                    first = not said_something
                     for delta in say(line["text"]):
                         yield delta
-                    if answering:
+                    if answering and first:
                         for delta in call(
                             f"familiar-{body['requestId']}",
                             "talk_to_familiar",
