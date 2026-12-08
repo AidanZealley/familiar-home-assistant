@@ -89,10 +89,10 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         """Send the turn to the Familiar and stream its reply into the chat log."""
         # user_input.extra_system_prompt is ignored for now; it could be forwarded later.
         body = {
-            # Whoever's answering this conversation, as when a reply to its
-            # question comes back, else this entry's own. Naming another
-            # Familiar still reaches it.
-            "familiar": speakers(self.hass).get(chat_log.conversation_id)
+            # The Familiar whose question this answers, as Home Assistant
+            # listens for one after a reply that asks, else this entry's own.
+            # Naming another Familiar still reaches it.
+            "familiar": speakers(self.hass).asking(chat_log.conversation_id)
             or self._familiar_id,
             "text": user_input.text,
             "requestId": str(uuid4()),
@@ -105,7 +105,10 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         ):
             pass
 
-        return conversation.async_get_result_from_chat_log(user_input, chat_log)
+        result = conversation.async_get_result_from_chat_log(user_input, chat_log)
+        if result.continue_conversation:
+            speakers(self.hass).asked(chat_log.conversation_id)
+        return result
 
     async def _reply_deltas(
         self, body: dict, conversation_id: str
