@@ -23,6 +23,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import FamiliarClient, FamiliarError
 from .const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
+from .speakers import speakers
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,24 +97,34 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
             body["location"] = location
 
         async for _ in chat_log.async_add_delta_content_stream(
-            self.entity_id, self._reply_deltas(body)
+            self.entity_id, self._reply_deltas(body, chat_log.conversation_id)
         ):
             pass
 
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
 
     async def _reply_deltas(
-        self, body: dict
+        self, body: dict, conversation_id: str
     ) -> AsyncIterator[conversation.AssistantContentDeltaDict]:
         """Turn the Familiar's lines into assistant messages, one per tool round.
 
         Its tool calls are reported as external, so Home Assistant only logs them.
-        Text followed by a tool call also starts streaming speech straight away,
-        so what the Familiar says before acting is heard while it acts.
+        Text followed by a tool call starts streaming speech straight away, so
+        what the Familiar says before acting is heard while it acts.
+
+        The Familiar answering is recorded for the text-to-speech entity. Its
+        acknowledgment, the daemon's first words, is followed by a
+        `talk_to_familiar` call naming it, so speech streams from the start of
+        every reply: the acknowledgment is heard while the Familiar thinks, and
+        all of it is spoken while this conversation can still say who is
+        speaking, never from a clip Home Assistant cached for another Familiar.
+        The reply's text is what follows the acknowledgment.
         """
         # The current message: none yet (or a tool call ended it), or one with text.
         message: Literal["none", "spoken"] = "none"
         said_something = False
+        # The Familiar answering, once the daemon says.
+        answering: dict | None = None
 
         def say(text: str) -> list[conversation.AssistantContentDeltaDict]:
             nonlocal message, said_something
@@ -124,25 +135,48 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
             message, said_something = "spoken", True
             return deltas
 
+        def call(
+            id: str, name: str, args: dict | None = None
+        ) -> list[conversation.AssistantContentDeltaDict]:
+            nonlocal message
+            deltas: list[conversation.AssistantContentDeltaDict] = []
+            if message == "none":
+                deltas.append({"role": "assistant"})
+            deltas.append(
+                {
+                    "tool_calls": [
+                        llm.ToolInput(
+                            id=id, tool_name=name, tool_args=args or {}, external=True
+                        )
+                    ]
+                }
+            )
+            message = "none"
+            return deltas
+
         try:
             async for line in self._client.stream_turn(body):
+                if line["type"] == "familiar":
+                    speakers(self.hass).record(conversation_id, line["id"])
+                    answering = line
+                    continue
+                if line["type"] == "ack":
+                    for delta in say(line["text"]):
+                        yield delta
+                    if answering:
+                        for delta in call(
+                            f"familiar-{body['requestId']}",
+                            "talk_to_familiar",
+                            {"familiar": answering["name"]},
+                        ):
+                            yield delta
+                    continue
                 if line["type"] == "say":
                     for delta in say(line["text"]):
                         yield delta
                     continue
-                if message == "none":
-                    yield {"role": "assistant"}
-                yield {
-                    "tool_calls": [
-                        llm.ToolInput(
-                            id=line["id"],
-                            tool_name=line["name"],
-                            tool_args={},
-                            external=True,
-                        )
-                    ]
-                }
-                message = "none"
+                for delta in call(line["id"], line["name"]):
+                    yield delta
         except FamiliarError as err:
             _LOGGER.warning("Familiar turn failed: %s", err)
             for delta in say(ERROR_SPEECH):

@@ -13,6 +13,7 @@ import aiohttp
 # still speak an error instead of being cut off.
 TURN_TIMEOUT = aiohttp.ClientTimeout(total=290)
 LIST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+SPEECH_TIMEOUT = aiohttp.ClientTimeout(total=60)
 
 
 class FamiliarError(Exception):
@@ -58,10 +59,13 @@ class FamiliarClient:
         return familiars
 
     async def stream_turn(self, body: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
-        """Post one voice turn and yield each `say` and `tool` line as it arrives.
+        """Post one voice turn and yield each `familiar`, `ack`, `say` and `tool` line.
 
-        A `say` line has the `text` to speak; a `tool` line the `id` and `name` of a
-        tool the Familiar calls after what it has said so far.
+        The `familiar` line comes first, with the `id` and `name` of the Familiar
+        answering: the one the words name, or else the one in `body`. Its `ack`
+        follows, the `text` of an acknowledgment to say while it thinks. A `say`
+        line has the `text` to speak; a `tool` line the `id` and `name` of a tool
+        the Familiar calls after what it has said so far.
         """
         try:
             async with self._request(
@@ -72,8 +76,14 @@ class FamiliarClient:
                         continue
                     event = json.loads(line)
                     kind = event.get("type")
-                    if (kind == "say" and event.get("text")) or (
-                        kind == "tool" and event.get("id") and event.get("name")
+                    if (
+                        (kind in ("ack", "say") and event.get("text"))
+                        or (kind == "tool" and event.get("id") and event.get("name"))
+                        or (
+                            kind == "familiar"
+                            and isinstance(event.get("id"), int)
+                            and event.get("name")
+                        )
                     ):
                         yield event
                     elif kind == "done":
@@ -81,3 +91,17 @@ class FamiliarClient:
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise FamiliarError(str(err) or type(err).__name__) from err
         raise FamiliarError("Reply ended without a done line")
+
+    async def speak(self, text: str, familiar: int) -> AsyncIterator[bytes]:
+        """Yield MP3 audio of `familiar` saying `text`, in its voice, as it is made."""
+        try:
+            async with self._request(
+                "POST",
+                "/api/voice/speech",
+                SPEECH_TIMEOUT,
+                json={"text": text, "familiar": familiar},
+            ) as resp:
+                async for chunk in resp.content.iter_chunked(4096):
+                    yield chunk
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise FamiliarError(str(err) or type(err).__name__) from err

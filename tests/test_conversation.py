@@ -16,6 +16,7 @@ from homeassistant.helpers import (
 )
 
 from custom_components.familiar.conversation import ERROR_SPEECH
+from custom_components.familiar.speakers import speakers
 
 from .conftest import BASE_URL
 
@@ -225,3 +226,38 @@ async def test_reply_ending_in_a_tool_call(
     )
 
     assert await converse(hass) == "Turning it off."
+
+
+async def test_acknowledged_then_answered_by_the_familiar_chosen(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """The Familiar chosen is kept for its voice; its acknowledgment, then a call naming
+    it, open the reply, and what follows is the reply's text."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson(
+            {"type": "familiar", "id": 7, "name": "Printy"},
+            {"type": "ack", "text": "Let me check."},
+            {"type": "say", "text": "Two hours left."},
+            {"type": "say", "text": "It's on layer 40."},
+            {"type": "done", "outcome": "answered"},
+        ),
+    )
+
+    result = await conversation.async_converse(
+        hass, "ask Printy about my print", None, Context(), agent_id=ENTITY_ID
+    )
+
+    assert result.response.speech["plain"]["speech"] == (
+        "Two hours left. It's on layer 40."
+    )
+    assert speakers(hass).get(result.conversation_id) == 7
+    with (
+        chat_session.async_get_chat_session(hass, result.conversation_id) as session,
+        conversation.async_get_chat_log(hass, session) as chat_log,
+    ):
+        acknowledged = chat_log.content[-2]
+    assert acknowledged.content == "Let me check."
+    assert [(c.tool_name, c.tool_args, c.external) for c in acknowledged.tool_calls] == [
+        ("talk_to_familiar", {"familiar": "Printy"}, True)
+    ]

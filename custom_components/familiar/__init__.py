@@ -6,11 +6,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-PLATFORMS = [Platform.CONVERSATION]
+PLATFORMS = [Platform.CONVERSATION, Platform.TTS]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up one Familiar as a conversation agent."""
+    """Set up one Familiar as a conversation agent and a voice."""
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

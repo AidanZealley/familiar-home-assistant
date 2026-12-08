@@ -1,0 +1,143 @@
+"""Speaks a Familiar's replies in the voice chosen for it in Familiar."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+import logging
+from typing import Any
+
+from homeassistant.components.conversation.chat_log import current_chat_log
+from homeassistant.components.tts import (
+    TextToSpeechEntity,
+    TtsAudioType,
+    TTSAudioRequest,
+    TTSAudioResponse,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+
+from .api import FamiliarClient, FamiliarError
+from .const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
+from .speakers import speakers
+
+_LOGGER = logging.getLogger(__name__)
+
+# How many sentences' audio may be made ahead of the one playing.
+LOOKAHEAD = 2
+
+# One sentence's audio as it's made: chunks, then None, or the error that ended it.
+type Sentence = asyncio.Queue[bytes | Exception | None]
+
+# What xAI's voices speak; services the daemon uses may speak more.
+LANGUAGES = [
+    "ar", "bn", "de", "en", "es", "fr", "hi", "id", "it",
+    "ja", "ko", "pt", "ru", "tr", "vi", "zh",
+]  # fmt: skip
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Add the text-to-speech entity for this daemon."""
+    async_add_entities([FamiliarTTSEntity(hass, entry)])
+
+
+class FamiliarTTSEntity(TextToSpeechEntity):
+    """Has the daemon speak each reply as the Familiar that wrote it.
+
+    The Familiar is the one answering the conversation being spoken for, else
+    this entry's own, such as for the tts.speak action.
+    """
+
+    _attr_has_entity_name = True
+    # Text-to-speech needs a name of its own, not just its device's.
+    _attr_name = "Voice"
+    _attr_default_language = "en"
+    _attr_supported_languages = LANGUAGES
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        """Set up the entity for one entry's daemon."""
+        self._familiar_id: int = entry.data[CONF_FAMILIAR_ID]
+        self._client = FamiliarClient(
+            async_get_clientsession(hass), entry.data[CONF_BASE_URL]
+        )
+        self._attr_unique_id = f"{entry.entry_id}-tts"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)})
+
+    def _speaker(self) -> int:
+        """The Familiar answering the conversation being spoken for, or this entry's."""
+        chat_log = current_chat_log.get()
+        found = chat_log and speakers(self.hass).get(chat_log.conversation_id)
+        return found or self._familiar_id
+
+    async def async_get_tts_audio(
+        self, message: str, language: str, options: dict[str, Any]
+    ) -> TtsAudioType:
+        """Speak a whole message."""
+        try:
+            audio = b"".join(
+                [chunk async for chunk in self._client.speak(message, self._speaker())]
+            )
+        except FamiliarError as err:
+            _LOGGER.warning("Familiar couldn't speak: %s", err)
+            return None, None
+        return "mp3", audio
+
+    async def async_stream_tts_audio(
+        self, request: TTSAudioRequest
+    ) -> TTSAudioResponse:
+        """Speak a reply as it arrives, making each piece's audio as soon as it does.
+
+        Pieces play in the order they arrive, each as its audio is made, while up
+        to LOOKAHEAD later ones are made ahead, so one starts as the last ends.
+        Each piece's audio has one writer, its own task. `waiting` holds the
+        pieces not yet played, in order, then None once there are no more; only
+        `read` writes it. Only `audio` plays them, and frees a slot for another
+        piece as each ends. Nothing outlives the reply's audio.
+        """
+        familiar = self._speaker()
+        waiting: asyncio.Queue[Sentence | None] = asyncio.Queue()
+        slots = asyncio.Semaphore(1 + LOOKAHEAD)
+        making: set[asyncio.Task[None]] = set()
+
+        async def make(text: str, sentence: Sentence) -> None:
+            try:
+                async for chunk in self._client.speak(text, familiar):
+                    sentence.put_nowait(chunk)
+            except Exception as err:  # noqa: BLE001 - played back as the reply's error
+                sentence.put_nowait(err)
+            else:
+                sentence.put_nowait(None)
+
+        async def read() -> None:
+            try:
+                async for text in request.message_gen:
+                    if text := text.strip():
+                        await slots.acquire()
+                        sentence: Sentence = asyncio.Queue()
+                        waiting.put_nowait(sentence)
+                        making.add(self.hass.async_create_task(make(text, sentence)))
+            finally:
+                waiting.put_nowait(None)
+
+        async def audio() -> AsyncIterator[bytes]:
+            reading = self.hass.async_create_task(read())
+            try:
+                while (sentence := await waiting.get()) is not None:
+                    while (chunk := await sentence.get()) is not None:
+                        if isinstance(chunk, Exception):
+                            raise chunk
+                        yield chunk
+                    slots.release()
+                await reading
+            finally:
+                for task in (reading, *making):
+                    task.cancel()
+
+        return TTSAudioResponse("mp3", audio())

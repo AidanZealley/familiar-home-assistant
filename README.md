@@ -19,12 +19,19 @@ expose Home Assistant's LLM API or tools.
 1. Go to **Settings → Devices & services → Add integration** and choose **Familiar**.
 2. Enter your Familiar daemon's base URL, for example `http://100.64.0.1:3000`. It must be reachable
    from Home Assistant by IP, `localhost` or a `*.ts.net` name.
-3. Pick a Familiar. Add the integration again for each extra Familiar you want.
+3. Pick a Familiar. It answers when you don't name one, so you only need to add the integration once.
 
 ## Use it in a voice assistant
 
 Go to **Settings → Voice assistants**, open (or add) an assistant, and set **Conversation agent** to your
-Familiar. Keep your existing speech-to-text and text-to-speech engines.
+Familiar and **Text-to-speech** to its **Voice**. Keep your existing speech-to-text engine.
+
+Name a Familiar to talk to it, as in "ask Printy how my print is going". Your Familiar daemon decides who
+you mean, and that Familiar replies in the voice chosen in its profile in Familiar. Without a name, the
+Familiar you picked answers.
+
+A Familiar acknowledges you straight away, with something like "On it" or "Let me check", and then
+answers. A fast text-to-speech service, such as xAI's voices, makes the acknowledgment worth having.
 
 Set the area of each voice satellite's device so the Familiar knows where you're speaking from.
 
