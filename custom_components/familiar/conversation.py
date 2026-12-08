@@ -89,7 +89,11 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         """Send the turn to the Familiar and stream its reply into the chat log."""
         # user_input.extra_system_prompt is ignored for now; it could be forwarded later.
         body = {
-            "familiar": self._familiar_id,
+            # Whoever's answering this conversation, as when a reply to its
+            # question comes back, else this entry's own. Naming another
+            # Familiar still reaches it.
+            "familiar": speakers(self.hass).get(chat_log.conversation_id)
+            or self._familiar_id,
             "text": user_input.text,
             "requestId": str(uuid4()),
         }
