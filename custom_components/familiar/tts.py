@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 import logging
+import struct
 from typing import Any
 
 from homeassistant.components.conversation.chat_log import current_chat_log
 from homeassistant.components.tts import (
+    ATTR_PREFERRED_FORMAT,
     TextToSpeechEntity,
     TtsAudioType,
     TTSAudioRequest,
@@ -25,6 +27,28 @@ from .const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
 from .speakers import speakers
 
 _LOGGER = logging.getLogger(__name__)
+
+# The daemon's raw samples: 24 kHz, signed 16-bit, mono.
+PCM_RATE = 24_000
+
+# A WAV header for samples whose length isn't known yet, as Home Assistant
+# streams them to voice satellites without buffering.
+STREAMING_WAV_HEADER = struct.pack(
+    "<4sI4s4sIHHIIHH4sI",
+    b"RIFF",
+    0xFFFFFFFF,
+    b"WAVE",
+    b"fmt ",
+    16,
+    1,  # PCM
+    1,
+    PCM_RATE,
+    PCM_RATE * 2,
+    2,
+    16,
+    b"data",
+    0xFFFFFFFF,
+)
 
 # How many sentences' audio may be made ahead of the one playing.
 LOOKAHEAD = 2
@@ -60,6 +84,9 @@ class FamiliarTTSEntity(TextToSpeechEntity):
     _attr_name = "Voice"
     _attr_default_language = "en"
     _attr_supported_languages = LANGUAGES
+    # Voice satellites ask for WAV, which is made here rather than converted,
+    # so their speech starts as soon as it's made.
+    _attr_supported_options = [ATTR_PREFERRED_FORMAT]
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Set up the entity for one entry's daemon."""
@@ -102,13 +129,17 @@ class FamiliarTTSEntity(TextToSpeechEntity):
         piece as each ends. Nothing outlives the reply's audio.
         """
         familiar = self._speaker()
+        # WAV is one header, then every piece as raw samples.
+        wav = request.options.get(ATTR_PREFERRED_FORMAT) == "wav"
         waiting: asyncio.Queue[Sentence | None] = asyncio.Queue()
         slots = asyncio.Semaphore(1 + LOOKAHEAD)
         making: set[asyncio.Task[None]] = set()
 
         async def make(text: str, sentence: Sentence) -> None:
             try:
-                async for chunk in self._client.speak(text, familiar):
+                async for chunk in self._client.speak(
+                    text, familiar, "pcm" if wav else "mp3"
+                ):
                     sentence.put_nowait(chunk)
             except Exception as err:  # noqa: BLE001 - played back as the reply's error
                 sentence.put_nowait(err)
@@ -129,6 +160,8 @@ class FamiliarTTSEntity(TextToSpeechEntity):
         async def audio() -> AsyncIterator[bytes]:
             reading = self.hass.async_create_task(read())
             try:
+                if wav:
+                    yield STREAMING_WAV_HEADER
                 while (sentence := await waiting.get()) is not None:
                     while (chunk := await sentence.get()) is not None:
                         if isinstance(chunk, Exception):
@@ -140,4 +173,4 @@ class FamiliarTTSEntity(TextToSpeechEntity):
                 for task in (reading, *making):
                     task.cancel()
 
-        return TTSAudioResponse("mp3", audio())
+        return TTSAudioResponse("wav" if wav else "mp3", audio())
