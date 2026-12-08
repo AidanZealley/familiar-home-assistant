@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 import logging
 import struct
 from typing import Any
@@ -49,6 +49,13 @@ STREAMING_WAV_HEADER = struct.pack(
     b"data",
     0xFFFFFFFF,
 )
+
+# While a reply's next words are awaited, a satellite is sent silence to stay
+# this far ahead of what it's playing, a tenth of a second at a time. Some
+# players misbehave once they run dry mid-reply: hassmic's replays what it
+# played, and holds back what follows until the reply ends.
+FILL_AHEAD = 0.2
+SILENCE = bytes(PCM_RATE * 2 // 10)
 
 # How many sentences' audio may be made ahead of the one playing.
 LOOKAHEAD = 2
@@ -123,6 +130,7 @@ class FamiliarTTSEntity(TextToSpeechEntity):
 
         Pieces play in the order they arrive, each as its audio is made, while up
         to LOOKAHEAD later ones are made ahead, so one starts as the last ends.
+        WAV is kept playing between them.
         Each piece's audio has one writer, its own task. `waiting` holds the
         pieces not yet played, in order, then None once there are no more; only
         `read` writes it. Only `audio` plays them, and frees a slot for another
@@ -160,8 +168,6 @@ class FamiliarTTSEntity(TextToSpeechEntity):
         async def audio() -> AsyncIterator[bytes]:
             reading = self.hass.async_create_task(read())
             try:
-                if wav:
-                    yield STREAMING_WAV_HEADER
                 while (sentence := await waiting.get()) is not None:
                     while (chunk := await sentence.get()) is not None:
                         if isinstance(chunk, Exception):
@@ -173,4 +179,46 @@ class FamiliarTTSEntity(TextToSpeechEntity):
                 for task in (reading, *making):
                     task.cancel()
 
-        return TTSAudioResponse("wav" if wav else "mp3", audio())
+        async def wav_audio() -> AsyncIterator[bytes]:
+            yield STREAMING_WAV_HEADER
+            async for chunk in kept_playing(audio()):
+                yield chunk
+
+        if wav:
+            return TTSAudioResponse("wav", wav_audio())
+        return TTSAudioResponse("mp3", audio())
+
+
+async def kept_playing(samples: AsyncGenerator[bytes]) -> AsyncIterator[bytes]:
+    """`samples`, raw, with silence whenever the next is late, once some have
+    played, so the player never runs dry.
+
+    `ends` is when what's been sent will have played, and `sent` how many bytes
+    were, as silence fits only between whole samples. This alone writes them.
+    """
+    loop = asyncio.get_running_loop()
+    ends: float | None = None
+    sent = 0
+    try:
+        while True:
+            getting = asyncio.ensure_future(anext(samples, None))
+            try:
+                while ends is not None and sent % 2 == 0:
+                    ahead = ends - loop.time() - FILL_AHEAD
+                    await asyncio.wait({getting}, timeout=max(ahead, 0))
+                    if getting.done():
+                        break
+                    ends = max(ends, loop.time()) + len(SILENCE) / (PCM_RATE * 2)
+                    yield SILENCE
+                chunk = await getting
+            finally:
+                if not getting.done():
+                    getting.cancel()
+                    await asyncio.wait({getting})
+            if chunk is None:
+                return
+            ends = max(ends or 0, loop.time()) + len(chunk) / (PCM_RATE * 2)
+            sent += len(chunk)
+            yield chunk
+    finally:
+        await samples.aclose()

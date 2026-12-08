@@ -15,7 +15,7 @@ from homeassistant.helpers import chat_session
 
 from custom_components.familiar.api import FamiliarClient
 from custom_components.familiar.speakers import speakers
-from custom_components.familiar.tts import STREAMING_WAV_HEADER
+from custom_components.familiar.tts import SILENCE, STREAMING_WAV_HEADER, kept_playing
 
 from .conftest import BASE_URL
 
@@ -116,7 +116,9 @@ async def test_wav_is_raw_samples_behind_one_streaming_header(
 ) -> None:
     """Asked for WAV, as voice satellites are, every part comes as raw samples
     after one header of unknown length, so nothing needs converting."""
-    aioclient_mock.post(SPEECH_URL, content=b"\x01\x00\x02\x00")
+    # Half a second each, so the second is made long before the first has played.
+    samples = b"\x01\x00" * 12_000
+    aioclient_mock.post(SPEECH_URL, content=samples)
     stream = hass.data[DATA_TTS_MANAGER].async_create_result_stream(
         engine=ENTITY_ID, options={"preferred_format": "wav"}, use_file_cache=False
     )
@@ -124,7 +126,7 @@ async def test_wav_is_raw_samples_behind_one_streaming_header(
 
     assert stream.extension == "wav"
     audio = await spoken(stream)
-    assert audio == STREAMING_WAV_HEADER + b"\x01\x00\x02\x00" * 2
+    assert audio == STREAMING_WAV_HEADER + samples * 2
     with wave.open(io.BytesIO(STREAMING_WAV_HEADER)) as header:
         assert (header.getframerate(), header.getsampwidth(), header.getnchannels()) == (
             24_000,
@@ -132,3 +134,30 @@ async def test_wav_is_raw_samples_behind_one_streaming_header(
             1,
         )
     assert [call[2]["format"] for call in aioclient_mock.mock_calls] == ["pcm", "pcm"]
+
+
+async def test_samples_are_kept_playing_while_the_next_are_late() -> None:
+    """Once playing, a late chunk is preceded by silence, enough to keep the
+    player going till it comes, and never more than it needs."""
+    tenth = b"\x01\x00" * 2_400
+
+    async def samples() -> AsyncIterator[bytes]:
+        await asyncio.sleep(0.3)  # Nothing's playing yet, so nothing's filled.
+        yield tenth
+        yield tenth
+        await asyncio.sleep(0.5)
+        yield tenth
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    played = [chunk async for chunk in kept_playing(samples())]
+    took = loop.time() - started
+
+    assert played[:2] == [tenth, tenth]
+    assert played[-1] == tenth
+    filled = played[2:-1]
+    assert filled and all(chunk == SILENCE for chunk in filled)
+    # Playing started at 0.3s; on the late chunk's arrival, what had been sent
+    # still had a little to play, and no more than FILL_AHEAD and a tenth.
+    ahead = 0.3 + 0.2 + len(filled) / 10 - took
+    assert 0 < ahead <= 0.3 + 0.05, (len(filled), took)
