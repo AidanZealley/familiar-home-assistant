@@ -9,8 +9,9 @@ from typing import Any
 
 import aiohttp
 
-# Home Assistant's voice pipeline gives up after 300 s; stop just before so we can
-# still speak an error instead of being cut off.
+# The longest a spoken turn waits for its Familiar. Pipelines run from the API
+# give up at 300 s; stopping just before still speaks an error. Satellites'
+# pipelines have no limit of their own.
 TURN_TIMEOUT = aiohttp.ClientTimeout(total=290)
 LIST_TIMEOUT = aiohttp.ClientTimeout(total=10)
 SPEECH_TIMEOUT = aiohttp.ClientTimeout(total=60)
@@ -92,14 +93,20 @@ class FamiliarClient:
             raise FamiliarError(str(err) or type(err).__name__) from err
         raise FamiliarError("Reply ended without a done line")
 
-    async def speak(self, text: str, familiar: int) -> AsyncIterator[bytes]:
-        """Yield MP3 audio of `familiar` saying `text`, in its voice, as it is made."""
+    async def speak(
+        self, text: str, familiar: int, audio_format: str = "mp3"
+    ) -> AsyncIterator[bytes]:
+        """Yield audio of `familiar` saying `text`, in its voice, as it is made.
+
+        `audio_format` is "mp3", or "pcm" for raw samples: 24 kHz, signed 16-bit
+        little-endian, mono.
+        """
         try:
             async with self._request(
                 "POST",
                 "/api/voice/speech",
                 SPEECH_TIMEOUT,
-                json={"text": text, "familiar": familiar},
+                json={"text": text, "familiar": familiar, "format": audio_format},
             ) as resp:
                 async for chunk in resp.content.iter_chunked(4096):
                     yield chunk

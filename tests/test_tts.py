@@ -2,6 +2,8 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+import io
+import wave
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -13,6 +15,7 @@ from homeassistant.helpers import chat_session
 
 from custom_components.familiar.api import FamiliarClient
 from custom_components.familiar.speakers import speakers
+from custom_components.familiar.tts import STREAMING_WAV_HEADER
 
 from .conftest import BASE_URL
 
@@ -55,8 +58,8 @@ async def test_speaks_as_the_familiar_answering_the_conversation(
 
     assert await spoken(stream) == b"mp3mp3"
     assert [call[2] for call in aioclient_mock.mock_calls] == [
-        {"text": "Two hours left.", "familiar": 7},
-        {"text": "It's on layer 40.", "familiar": 7},
+        {"text": "Two hours left.", "familiar": 7, "format": "mp3"},
+        {"text": "It's on layer 40.", "familiar": 7, "format": "mp3"},
     ]
 
 
@@ -72,7 +75,11 @@ async def test_speaks_as_its_own_familiar_outside_a_conversation(
     stream.async_set_message("Hello.")
 
     assert await spoken(stream) == b"mp3"
-    assert aioclient_mock.mock_calls[-1][2] == {"text": "Hello.", "familiar": 3}
+    assert aioclient_mock.mock_calls[-1][2] == {
+        "text": "Hello.",
+        "familiar": 3,
+        "format": "mp3",
+    }
 
 
 async def test_later_parts_are_made_while_one_plays(
@@ -82,7 +89,7 @@ async def test_later_parts_are_made_while_one_plays(
     asked: list[str] = []
     first_done = asyncio.Event()
 
-    async def speak(self, text: str, familiar: int) -> AsyncIterator[bytes]:
+    async def speak(self, text: str, *_) -> AsyncIterator[bytes]:
         asked.append(text)
         if text == "One.":
             # The first part is slow: the others are asked for meanwhile.
@@ -102,3 +109,26 @@ async def test_later_parts_are_made_while_one_plays(
     first_done.set()
     assert await playing == b"One.Two.Three.Four."
     assert asked == ["One.", "Two.", "Three.", "Four."]
+
+
+async def test_wav_is_raw_samples_behind_one_streaming_header(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """Asked for WAV, as voice satellites are, every part comes as raw samples
+    after one header of unknown length, so nothing needs converting."""
+    aioclient_mock.post(SPEECH_URL, content=b"\x01\x00\x02\x00")
+    stream = hass.data[DATA_TTS_MANAGER].async_create_result_stream(
+        engine=ENTITY_ID, options={"preferred_format": "wav"}, use_file_cache=False
+    )
+    stream.async_set_message_stream(words("On it.", " Done."))
+
+    assert stream.extension == "wav"
+    audio = await spoken(stream)
+    assert audio == STREAMING_WAV_HEADER + b"\x01\x00\x02\x00" * 2
+    with wave.open(io.BytesIO(STREAMING_WAV_HEADER)) as header:
+        assert (header.getframerate(), header.getsampwidth(), header.getnchannels()) == (
+            24_000,
+            2,
+            1,
+        )
+    assert [call[2]["format"] for call in aioclient_mock.mock_calls] == ["pcm", "pcm"]
