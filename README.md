@@ -30,6 +30,9 @@ Name a Familiar to talk to it, as in "ask Printy how my print is going". Your Fa
 you mean, and that Familiar replies in the voice chosen in its profile in Familiar. Without a name, the
 Familiar you picked answers.
 
+A Familiar acknowledges you straight away, with something like "On it" or "Let me check", and then
+answers. A fast text-to-speech service, such as xAI's voices, makes the acknowledgment worth having.
+
 Set the area of each voice satellite's device so the Familiar knows where you're speaking from.
 
 ## Development

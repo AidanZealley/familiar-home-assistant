@@ -1,5 +1,6 @@
 """Tests for the text-to-speech entity."""
 
+import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
@@ -10,6 +11,7 @@ from homeassistant.components.tts.const import DATA_TTS_MANAGER
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import chat_session
 
+from custom_components.familiar.api import FamiliarClient
 from custom_components.familiar.speakers import speakers
 
 from .conftest import BASE_URL
@@ -71,3 +73,32 @@ async def test_speaks_as_its_own_familiar_outside_a_conversation(
 
     assert await spoken(stream) == b"mp3"
     assert aioclient_mock.mock_calls[-1][2] == {"text": "Hello.", "familiar": 3}
+
+
+async def test_later_parts_are_made_while_one_plays(
+    hass: HomeAssistant, setup_entry, monkeypatch
+) -> None:
+    """Each part's audio is asked for as it arrives, and plays in order."""
+    asked: list[str] = []
+    first_done = asyncio.Event()
+
+    async def speak(self, text: str, familiar: int) -> AsyncIterator[bytes]:
+        asked.append(text)
+        if text == "One.":
+            # The first part is slow: the others are asked for meanwhile.
+            await first_done.wait()
+        yield text.encode()
+
+    monkeypatch.setattr(FamiliarClient, "speak", speak)
+    stream = hass.data[DATA_TTS_MANAGER].async_create_result_stream(
+        engine=ENTITY_ID, use_file_cache=False
+    )
+    stream.async_set_message_stream(words("One.", "Two.", "Three.", "Four."))
+    playing = asyncio.create_task(spoken(stream))
+    await asyncio.sleep(0.05)
+
+    # Two made ahead of the first, no more.
+    assert asked == ["One.", "Two.", "Three."]
+    first_done.set()
+    assert await playing == b"One.Two.Three.Four."
+    assert asked == ["One.", "Two.", "Three.", "Four."]

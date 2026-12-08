@@ -59,12 +59,13 @@ class FamiliarClient:
         return familiars
 
     async def stream_turn(self, body: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
-        """Post one voice turn and yield each `familiar`, `say` and `tool` line.
+        """Post one voice turn and yield each `familiar`, `ack`, `say` and `tool` line.
 
         The `familiar` line comes first, with the `id` and `name` of the Familiar
-        answering: the one the words name, or else the one in `body`. A `say` line
-        has the `text` to speak; a `tool` line the `id` and `name` of a tool the
-        Familiar calls after what it has said so far.
+        answering: the one the words name, or else the one in `body`. Its `ack`
+        follows, the `text` of an acknowledgment to say while it thinks. A `say`
+        line has the `text` to speak; a `tool` line the `id` and `name` of a tool
+        the Familiar calls after what it has said so far.
         """
         try:
             async with self._request(
@@ -76,7 +77,7 @@ class FamiliarClient:
                     event = json.loads(line)
                     kind = event.get("type")
                     if (
-                        (kind == "say" and event.get("text"))
+                        (kind in ("ack", "say") and event.get("text"))
                         or (kind == "tool" and event.get("id") and event.get("name"))
                         or (
                             kind == "familiar"

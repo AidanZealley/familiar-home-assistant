@@ -38,13 +38,15 @@ async def setup_entry(hass: HomeAssistant, config_entry: MockConfigEntry, aiocli
 async def test_routed_reply_is_spoken_by_its_familiar(
     hass: HomeAssistant, setup_entry, aioclient_mock, said
 ) -> None:
-    """Short or long, a reply from the Familiar the daemon chose is spoken as it."""
+    """Short or long, a reply from the Familiar the daemon chose, and its
+    acknowledgment, are spoken as it."""
     aioclient_mock.post(
         f"{BASE_URL}/api/voice/turns",
         text="".join(
             json.dumps(line) + "\n"
             for line in [
                 {"type": "familiar", "id": 7, "name": "Printy"},
+                {"type": "ack", "text": "Let me check."},
                 *({"type": "say", "text": text} for text in said),
                 {"type": "done", "outcome": "answered"},
             ]
@@ -84,4 +86,4 @@ async def test_routed_reply_is_spoken_by_its_familiar(
     speech = [call[2] for call in aioclient_mock.mock_calls if call[1].path.endswith("/speech")]
     assert speech
     assert {body["familiar"] for body in speech} == {7}
-    assert " ".join(body["text"] for body in speech) == " ".join(said)
+    assert " ".join(body["text"] for body in speech) == " ".join(["Let me check.", *said])

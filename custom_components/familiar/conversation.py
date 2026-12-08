@@ -109,15 +109,16 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         """Turn the Familiar's lines into assistant messages, one per tool round.
 
         Its tool calls are reported as external, so Home Assistant only logs them.
-        Text followed by a tool call also starts streaming speech straight away,
-        so what the Familiar says before acting is heard while it acts.
+        Text followed by a tool call starts streaming speech straight away, so
+        what the Familiar says before acting is heard while it acts.
 
-        The Familiar answering is recorded for the text-to-speech entity. A
-        reply that ends in words is closed with a `talk_to_familiar` call naming
-        it, as text then a tool call streams speech even for a short reply. So
-        every reply is spoken while this conversation can still say who is
-        speaking, and never from a clip Home Assistant cached for another
-        Familiar. (One ending in a tool call has streamed already.)
+        The Familiar answering is recorded for the text-to-speech entity. Its
+        acknowledgment, the daemon's first words, is followed by a
+        `talk_to_familiar` call naming it, so speech streams from the start of
+        every reply: the acknowledgment is heard while the Familiar thinks, and
+        all of it is spoken while this conversation can still say who is
+        speaking, never from a clip Home Assistant cached for another Familiar.
+        The reply's text is what follows the acknowledgment.
         """
         # The current message: none yet (or a tool call ended it), or one with text.
         message: Literal["none", "spoken"] = "none"
@@ -135,7 +136,7 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
             return deltas
 
         def call(
-            id: str, name: str, args: dict
+            id: str, name: str, args: dict | None = None
         ) -> list[conversation.AssistantContentDeltaDict]:
             nonlocal message
             deltas: list[conversation.AssistantContentDeltaDict] = []
@@ -145,7 +146,7 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
                 {
                     "tool_calls": [
                         llm.ToolInput(
-                            id=id, tool_name=name, tool_args=args, external=True
+                            id=id, tool_name=name, tool_args=args or {}, external=True
                         )
                     ]
                 }
@@ -159,11 +160,22 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
                     speakers(self.hass).record(conversation_id, line["id"])
                     answering = line
                     continue
+                if line["type"] == "ack":
+                    for delta in say(line["text"]):
+                        yield delta
+                    if answering:
+                        for delta in call(
+                            f"familiar-{body['requestId']}",
+                            "talk_to_familiar",
+                            {"familiar": answering["name"]},
+                        ):
+                            yield delta
+                    continue
                 if line["type"] == "say":
                     for delta in say(line["text"]):
                         yield delta
                     continue
-                for delta in call(line["id"], line["name"], {}):
+                for delta in call(line["id"], line["name"]):
                     yield delta
         except FamiliarError as err:
             _LOGGER.warning("Familiar turn failed: %s", err)
@@ -173,11 +185,4 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         if not said_something:
             # Home Assistant needs some reply text to finish the turn.
             for delta in say(ERROR_SPEECH):
-                yield delta
-        elif answering and message == "spoken":
-            for delta in call(
-                f"familiar-{body['requestId']}",
-                "talk_to_familiar",
-                {"familiar": answering["name"]},
-            ):
                 yield delta
