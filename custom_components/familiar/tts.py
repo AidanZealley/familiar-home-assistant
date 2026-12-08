@@ -165,60 +165,82 @@ class FamiliarTTSEntity(TextToSpeechEntity):
             finally:
                 waiting.put_nowait(None)
 
-        async def audio() -> AsyncIterator[bytes]:
+        async def piece(sentence: Sentence) -> AsyncIterator[bytes]:
+            while (chunk := await sentence.get()) is not None:
+                if isinstance(chunk, Exception):
+                    raise chunk
+                yield chunk
+            slots.release()
+
+        async def pieces() -> AsyncGenerator[AsyncIterator[bytes]]:
             reading = self.hass.async_create_task(read())
             try:
                 while (sentence := await waiting.get()) is not None:
-                    while (chunk := await sentence.get()) is not None:
-                        if isinstance(chunk, Exception):
-                            raise chunk
-                        yield chunk
-                    slots.release()
+                    yield piece(sentence)
                 await reading
             finally:
                 for task in (reading, *making):
                     task.cancel()
 
+        async def mp3_audio() -> AsyncIterator[bytes]:
+            async for each in pieces():
+                async for chunk in each:
+                    yield chunk
+
         async def wav_audio() -> AsyncIterator[bytes]:
             yield STREAMING_WAV_HEADER
-            async for chunk in kept_playing(audio()):
+            async for chunk in kept_playing(pieces()):
                 yield chunk
 
         if wav:
             return TTSAudioResponse("wav", wav_audio())
-        return TTSAudioResponse("mp3", audio())
+        return TTSAudioResponse("mp3", mp3_audio())
 
 
-async def kept_playing(samples: AsyncGenerator[bytes]) -> AsyncIterator[bytes]:
-    """`samples`, raw, with silence whenever the next is late, once some have
-    played, so the player never runs dry.
+async def kept_playing(
+    pieces: AsyncGenerator[AsyncIterator[bytes]],
+) -> AsyncIterator[bytes]:
+    """Each piece's raw samples in turn, with silence whenever the next piece
+    is late, once one has played, so the player never runs dry between them.
+    Nothing is added within a piece, where silence would break up its words.
 
-    `ends` is when what's been sent will have played, and `sent` how many bytes
-    were, as silence fits only between whole samples. This alone writes them.
+    `ends` is when what's been sent will have played. Only `play` writes it.
     """
     loop = asyncio.get_running_loop()
     ends: float | None = None
-    sent = 0
+
+    def play(chunk: bytes) -> bytes:
+        nonlocal ends
+        ends = max(ends or 0, loop.time()) + len(chunk) / (PCM_RATE * 2)
+        return chunk
+
+    async def next_start() -> tuple[AsyncIterator[bytes], bytes] | None:
+        """The next piece with any samples, and its first, or None at the end."""
+        while (each := await anext(pieces, None)) is not None:
+            if (first := await anext(each, None)) is not None:
+                return each, first
+        return None
+
     try:
         while True:
-            getting = asyncio.ensure_future(anext(samples, None))
+            starting = asyncio.ensure_future(next_start())
             try:
-                while ends is not None and sent % 2 == 0:
+                while ends is not None:
                     ahead = ends - loop.time() - FILL_AHEAD
-                    await asyncio.wait({getting}, timeout=max(ahead, 0))
-                    if getting.done():
+                    await asyncio.wait({starting}, timeout=max(ahead, 0))
+                    if starting.done():
                         break
-                    ends = max(ends, loop.time()) + len(SILENCE) / (PCM_RATE * 2)
-                    yield SILENCE
-                chunk = await getting
+                    yield play(SILENCE)
+                started = await starting
             finally:
-                if not getting.done():
-                    getting.cancel()
-                    await asyncio.wait({getting})
-            if chunk is None:
+                if not starting.done():
+                    starting.cancel()
+                    await asyncio.wait({starting})
+            if started is None:
                 return
-            ends = max(ends or 0, loop.time()) + len(chunk) / (PCM_RATE * 2)
-            sent += len(chunk)
-            yield chunk
+            each, first = started
+            yield play(first)
+            async for chunk in each:
+                yield play(chunk)
     finally:
-        await samples.aclose()
+        await pieces.aclose()

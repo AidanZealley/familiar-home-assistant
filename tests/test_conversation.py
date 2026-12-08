@@ -263,36 +263,38 @@ async def test_acknowledged_then_answered_by_the_familiar_chosen(
     ]
 
 
-async def test_a_reply_goes_to_the_familiar_answering_the_conversation(
+async def test_an_answer_goes_to_the_familiar_that_asked(
     hass: HomeAssistant, setup_entry, aioclient_mock
 ) -> None:
-    """Answering a Familiar's question, in the same conversation, reaches that
-    Familiar rather than the entry's own."""
-    aioclient_mock.post(
-        TURNS_URL,
-        text=ndjson(
-            {"type": "familiar", "id": 7, "name": "Printy"},
-            {"type": "ack", "text": "Let me check."},
-            {"type": "say", "text": "Shall I start it?"},
-            {"type": "done", "outcome": "answered"},
-        ),
-    )
-    first = await conversation.async_converse(
-        hass, "ask Printy about my print", None, Context(), agent_id=ENTITY_ID
-    )
+    """An answer to a Familiar's question, which Home Assistant listens for in
+    the same conversation, reaches that Familiar. Anything said after a reply
+    that asks nothing goes to the entry's own."""
+
+    def printy_says(text: str) -> None:
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(
+            TURNS_URL,
+            text=ndjson(
+                {"type": "familiar", "id": 7, "name": "Printy"},
+                {"type": "ack", "text": "Sure."},
+                {"type": "say", "text": text},
+                {"type": "done", "outcome": "answered"},
+            ),
+        )
+
+    async def converse(text: str, conversation_id: str | None) -> str | None:
+        result = await conversation.async_converse(
+            hass, text, conversation_id, Context(), agent_id=ENTITY_ID
+        )
+        return result.conversation_id
+
+    printy_says("Shall I start it?")
+    asked = await converse("ask Printy about my print", None)
     assert sent_body(aioclient_mock)["familiar"] == 3
 
-    await conversation.async_converse(
-        hass,
-        "not right now, thanks",
-        first.conversation_id,
-        Context(),
-        agent_id=ENTITY_ID,
-    )
+    printy_says("Okay, I won't.")
+    await converse("not right now, thanks", asked)
     assert sent_body(aioclient_mock)["familiar"] == 7
 
-    # A new conversation starts with the entry's own again.
-    await conversation.async_converse(
-        hass, "hello", None, Context(), agent_id=ENTITY_ID
-    )
+    await converse("turn the hall light off", asked)
     assert sent_body(aioclient_mock)["familiar"] == 3
