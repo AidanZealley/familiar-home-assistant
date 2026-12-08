@@ -261,3 +261,38 @@ async def test_acknowledged_then_answered_by_the_familiar_chosen(
     assert [(c.tool_name, c.tool_args, c.external) for c in acknowledged.tool_calls] == [
         ("talk_to_familiar", {"familiar": "Printy"}, True)
     ]
+
+
+async def test_a_reply_goes_to_the_familiar_answering_the_conversation(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """Answering a Familiar's question, in the same conversation, reaches that
+    Familiar rather than the entry's own."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson(
+            {"type": "familiar", "id": 7, "name": "Printy"},
+            {"type": "ack", "text": "Let me check."},
+            {"type": "say", "text": "Shall I start it?"},
+            {"type": "done", "outcome": "answered"},
+        ),
+    )
+    first = await conversation.async_converse(
+        hass, "ask Printy about my print", None, Context(), agent_id=ENTITY_ID
+    )
+    assert sent_body(aioclient_mock)["familiar"] == 3
+
+    await conversation.async_converse(
+        hass,
+        "not right now, thanks",
+        first.conversation_id,
+        Context(),
+        agent_id=ENTITY_ID,
+    )
+    assert sent_body(aioclient_mock)["familiar"] == 7
+
+    # A new conversation starts with the entry's own again.
+    await conversation.async_converse(
+        hass, "hello", None, Context(), agent_id=ENTITY_ID
+    )
+    assert sent_body(aioclient_mock)["familiar"] == 3
