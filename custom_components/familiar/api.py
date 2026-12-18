@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import json
 from typing import Any
 
 import aiohttp
@@ -112,3 +113,57 @@ class FamiliarClient:
                     yield chunk
         except (aiohttp.ClientError, TimeoutError) as err:
             raise FamiliarError(str(err) or type(err).__name__) from err
+
+
+_LOGGER = logging.getLogger(__name__)
+WEBHOOK_TIMEOUT = aiohttp.ClientTimeout(total=10)
+
+
+class FamiliarUnreachable(FamiliarError):
+    """Delivery is uncertain, so catch up before sending more events."""
+
+
+class WebhookGone(FamiliarError):
+    """The user needs to replace the webhook URL."""
+
+
+class WebhookClient:
+    """Send CloudEvents without exposing the secret URL in errors."""
+
+    def __init__(self, session: aiohttp.ClientSession, url: str) -> None:
+        """Keep one destination for the lifetime of this client."""
+        self._session = session
+        self._url = url
+
+    async def _status(self, method: str, message: dict[str, Any] | None) -> int:
+        """Ignore response bodies and never follow a redirect with home data."""
+        try:
+            async with self._session.request(
+                method,
+                self._url,
+                json=message,
+                headers={"Content-Type": "application/cloudevents+json"},
+                timeout=WEBHOOK_TIMEOUT,
+                allow_redirects=False,
+            ) as response:
+                return response.status
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            _LOGGER.debug("Webhook request failed (%s)", type(err).__name__)
+            raise FamiliarUnreachable("Could not reach Familiar") from None
+
+    async def check_address(self) -> None:
+        """An empty PUT fails parsing before Familiar can store a value."""
+        if await self._status("PUT", None) != 400:
+            raise FamiliarUnreachable("Unexpected response from Familiar")
+
+    async def send(self, method: str, message: dict[str, Any]) -> None:
+        """Drop refused messages and distinguish a missing webhook from downtime."""
+        status = await self._status(method, message)
+        if status == 204:
+            return
+        if status == 404:
+            raise WebhookGone("Webhook no longer exists")
+        if status in (400, 413, 422):
+            _LOGGER.warning("Familiar refused an entity update (HTTP %s)", status)
+            return
+        raise FamiliarUnreachable("Unexpected response from Familiar")

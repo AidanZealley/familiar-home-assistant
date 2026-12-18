@@ -1,7 +1,9 @@
 # Familiar for Home Assistant
 
-Makes a [Familiar](https://github.com/AidanZealley/familiar), a self-hosted AI assistant, Home Assistant's
-conversation agent. Home Assistant transcribes what you say, hands the text to your Familiar and speaks
+Use [Familiar](https://github.com/AidanZealley/familiar), a self-hosted AI assistant, for voice
+requests, updates about your home, or both. Set up each service separately.
+
+For voice, Home Assistant transcribes what you say, hands the text to your Familiar and speaks
 its reply as it streams in. It also tells the Familiar which area the voice satellite is in, so "turn
 the light off" can mean the room you are standing in.
 
@@ -17,9 +19,10 @@ expose Home Assistant's LLM API or tools.
 ## Set up
 
 1. Go to **Settings → Devices & services → Add integration** and choose **Familiar**.
-2. Enter your Familiar daemon's base URL, for example `http://100.64.0.1:3000`. It must be reachable
+2. Choose **Talk to a Familiar** for voice. For monitors, follow [Send updates to Familiar](#send-updates-to-familiar) below.
+3. Enter your Familiar daemon's base URL, for example `http://100.64.0.1:3000`. It must be reachable
    from Home Assistant by IP, `localhost` or a `*.ts.net` name.
-3. Pick a Familiar. It answers when you don't name one, so you only need to add the integration once.
+4. Pick a Familiar. It answers when you don't name one, so you only need to add the integration once.
 
 ## Use it in a voice assistant
 
@@ -34,6 +37,22 @@ A Familiar acknowledges you straight away, with something like "On it" or "Let m
 answers. A fast text-to-speech service, such as xAI's voices, makes the acknowledgment worth having.
 
 Set the area of each voice satellite's device so the Familiar knows where you're speaking from.
+
+## Send updates to Familiar
+
+1. Open Familiar at an address Home Assistant can reach. Under **Settings → Webhooks**, add a
+   webhook called Home Assistant, copy its URL and enable it in your Familiar's **Tools**.
+2. In Home Assistant, go to **Settings → Devices & services → Add integration → Familiar**.
+   Choose **Send updates to Familiar**, paste the URL and select up to 500 entities.
+3. Check the values on the webhook's page, then ask your Familiar, "Tell me if the freezer
+   goes above -10 for 10 minutes."
+
+Home Assistant sends each chosen entity's ID, name and state, plus its unit, area and event
+type when available. Unknown or unavailable entities have no state in the message. After a
+restart or lost connection, Home Assistant sends current values without replaying events.
+
+Use **Configure** to change the selection. Removing an entity leaves its last value in
+Familiar and stops further updates for it.
 
 ## Development
 
