@@ -2,6 +2,13 @@
   "config": {
     "step": {
       "user": {
+        "title": "Set up Familiar",
+        "menu_options": {
+          "voice": "Talk to a Familiar",
+          "updates": "Send updates to Familiar"
+        }
+      },
+      "voice": {
         "title": "Connect to Familiar",
         "description": "Enter the address of your Familiar daemon.",
         "data": {
@@ -17,14 +24,58 @@
         "data": {
           "familiar_id": "Familiar"
         }
+      },
+      "updates": {
+        "title": "Send updates to Familiar",
+        "description": "Familiar can tell you when something in your home changes. Add a webhook in Familiar under Settings › Webhooks, then paste its URL here.",
+        "data": {
+          "webhook_url": "Webhook URL",
+          "entities": "Entities"
+        },
+        "data_description": {
+          "entities": "Familiar only hears about the entities you choose."
+        }
       }
     },
     "error": {
-      "cannot_connect": "Couldn't reach the Familiar daemon at that address."
+      "invalid_url": "Enter a Familiar webhook URL starting with http:// or https://.",
+      "entity_count": "Choose between 1 and 500 entities.",
+      "webhook_not_found": "Familiar has no webhook at that URL. Copy it again from Settings › Webhooks.",
+      "cannot_connect": "Couldn't reach Familiar at that address. Home Assistant can't use a localhost address from another computer."
     },
     "abort": {
-      "already_configured": "This Familiar is already set up.",
+      "already_configured": "This Familiar or webhook is already set up.",
       "no_familiars": "The daemon has no Familiars yet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Send updates to Familiar",
+        "description": "Familiar can tell you when something in your home changes. Add a webhook in Familiar under Settings › Webhooks, then paste its URL here.",
+        "data": {
+          "webhook_url": "Webhook URL",
+          "entities": "Entities"
+        },
+        "data_description": {
+          "entities": "Familiar only hears about the entities you choose."
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Enter a Familiar webhook URL starting with http:// or https://.",
+      "entity_count": "Choose between 1 and 500 entities.",
+      "webhook_not_found": "Familiar has no webhook at that URL. Copy it again from Settings › Webhooks.",
+      "cannot_connect": "Couldn't reach Familiar at that address. Home Assistant can't use a localhost address from another computer."
+    },
+    "abort": {
+      "already_configured": "This webhook is already set up."
+    }
+  },
+  "issues": {
+    "webhook_gone": {
+      "title": "Familiar webhook no longer exists",
+      "description": "Add a webhook in Familiar under Settings › Webhooks. In Home Assistant, open Configure on Updates to Familiar and paste the new URL."
     }
   }
 }

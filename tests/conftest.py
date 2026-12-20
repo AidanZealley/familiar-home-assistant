@@ -1,7 +1,6 @@
 """Shared fixtures."""
 
 import pytest
-
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -9,6 +8,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.familiar.const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
 
 BASE_URL = "http://100.64.0.1:3000"
+WEBHOOK = f"{BASE_URL}/api/webhooks/test-secret"
 
 
 @pytest.fixture(autouse=True)
@@ -31,4 +31,15 @@ def config_entry() -> MockConfigEntry:
         title="Wren",
         unique_id=f"{BASE_URL}#3",
         data={CONF_BASE_URL: BASE_URL, CONF_FAMILIAR_ID: 3},
+    )
+
+
+@pytest.fixture
+def updates_entry() -> MockConfigEntry:
+    """Two chosen entities make catch-up order observable."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title="Updates to Familiar",
+        data={},
+        options={"webhook_url": WEBHOOK, "entities": ["sensor.freezer", "event.bell"]},
     )
