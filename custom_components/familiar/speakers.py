@@ -3,15 +3,17 @@
 The conversation agent learns who is answering from the daemon's first line and
 records it here, by conversation ID, before saying anything. The text-to-speech
 entity reads it back from the conversation it is speaking for, as Home
-Assistant gives it no other way to know which agent replied. Once the reply
+Assistant gives it no other way to know which agent replied. A Familiar may
+pass the words on to another partway, so what each says is noted too, and every
+piece is spoken as whoever said it. Once the reply
 ends, the agent notes whether Home Assistant is listening for an answer to it,
 which goes to the same Familiar, and whether the two are in a chat.
 """
 
 from __future__ import annotations
 
-from collections import OrderedDict
-from dataclasses import dataclass
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
 
 from homeassistant.core import (
     CALLBACK_TYPE,
@@ -48,9 +50,26 @@ class Conversation:
     """The Familiar answering a conversation, and what is awaited of the person."""
 
     familiar: int
+    # What's been said and not yet spoken, in order, and by which Familiar.
+    unspoken: deque[tuple[str, int]] = field(default_factory=deque)
     listening: Listening | None = None
     # Stops watching the satellite that is listening.
     unwatch: CALLBACK_TYPE | None = None
+
+    @callback
+    def speaker(self, text: str) -> int:
+        """The Familiar that said `text`, the next piece to be spoken.
+
+        Speech is made behind the words, so whoever is answering by then may not
+        have said it. A piece Home Assistant joined from several matches none, and
+        is spoken as whoever said the first of them.
+        """
+        for index, (said, familiar) in enumerate(self.unspoken):
+            if said == text:
+                for _ in range(index + 1):
+                    self.unspoken.popleft()
+                return familiar
+        return self.unspoken[0][1] if self.unspoken else self.familiar
 
     @callback
     def stop_listening(self) -> None:
@@ -78,10 +97,24 @@ class Speakers:
             _, oldest = self._by_conversation.popitem(last=False)
             oldest.stop_listening()
 
+    def hand_over(self, conversation_id: str, familiar: int) -> None:
+        """Note that `familiar` answers from here on, in the same reply."""
+        if conversation := self._by_conversation.get(conversation_id):
+            conversation.familiar = familiar
+
+    def said(self, conversation_id: str, text: str) -> None:
+        """Note that the Familiar now answering `conversation_id` says `text`."""
+        if conversation := self._by_conversation.get(conversation_id):
+            conversation.unspoken.append((text.strip(), conversation.familiar))
+
     def get(self, conversation_id: str) -> int | None:
         """The Familiar answering `conversation_id`, if known."""
         conversation = self._by_conversation.get(conversation_id)
         return conversation and conversation.familiar
+
+    def conversation(self, conversation_id: str) -> Conversation | None:
+        """`conversation_id` as it's being answered now, if known."""
+        return self._by_conversation.get(conversation_id)
 
     def listen(
         self, conversation_id: str, satellite_id: str | None, chat: bool
