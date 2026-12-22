@@ -100,6 +100,9 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         }
         if location := speaker_location(self.hass, user_input):
             body["location"] = location
+        if awaited:
+            # So a Familiar named in the answer isn't taken for who it's for.
+            body["answering"] = True
         if chatting:
             body["chat"] = True
 
@@ -138,7 +141,12 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         every reply: the acknowledgment is heard while the Familiar thinks, and
         all of it is spoken while this conversation can still say who is
         speaking, never from a clip Home Assistant cached for another Familiar.
-        The reply's text is what follows the acknowledgment. The daemon's last
+        The reply's text is what follows the acknowledgment.
+
+        A Familiar that passes the words on is followed by another `familiar`
+        line, then that one's reply. A call naming it ends the first one's words,
+        so the reply's text is the second's, and what's said next goes to it.
+        Each piece said is noted with who said it, for its voice. The daemon's last
         line, which says whether to keep listening, is copied to `done`.
         """
         # The current message: none yet (or a tool call ended it), or one with text.
@@ -154,6 +162,7 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
                 deltas.append({"role": "assistant"})
             deltas.append({"content": f" {text}" if message == "spoken" else text})
             message, said_something = "spoken", True
+            speakers(self.hass).said(conversation_id, text)
             return deltas
 
         def call(
@@ -178,7 +187,16 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         try:
             async for line in self._client.stream_turn(body):
                 if line["type"] == "familiar":
-                    speakers(self.hass).record(conversation_id, line["id"])
+                    if answering is None:
+                        speakers(self.hass).record(conversation_id, line["id"])
+                    else:
+                        for delta in call(
+                            f"familiar-{body['requestId']}-{line['id']}",
+                            "talk_to_familiar",
+                            {"familiar": line["name"]},
+                        ):
+                            yield delta
+                        speakers(self.hass).hand_over(conversation_id, line["id"])
                     answering = line
                     continue
                 if line["type"] == "ack":

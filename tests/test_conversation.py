@@ -295,9 +295,43 @@ async def test_an_answer_goes_to_the_familiar_that_asked(
     printy_says("Okay, I won't.")
     await converse("not right now, thanks", asked)
     assert sent_body(aioclient_mock)["familiar"] == 7
+    assert sent_body(aioclient_mock)["answering"] is True
 
     await converse("turn the hall light off", asked)
     assert sent_body(aioclient_mock)["familiar"] == 3
+    assert "answering" not in sent_body(aioclient_mock)
+
+
+async def test_words_passed_on_are_answered_and_continued_by_the_other_familiar(
+    hass: HomeAssistant, setup_entry, aioclient_mock
+) -> None:
+    """The reply's text is the Familiar's that took over, and an answer to its
+    question goes to it."""
+    aioclient_mock.post(
+        TURNS_URL,
+        text=ndjson(
+            {"type": "familiar", "id": 7, "name": "Printy"},
+            {"type": "ack", "text": "On it."},
+            {"type": "tool", "id": "c1", "name": "forward_message"},
+            {"type": "say", "text": "Passing you to Fern."},
+            {"type": "familiar", "id": 9, "name": "Fern"},
+            {"type": "say", "text": "They need water."},
+            {"type": "say", "text": "Shall I turn the hose on?"},
+            {"type": "done", "outcome": "answered"},
+        ),
+    )
+    result = await conversation.async_converse(
+        hass, "yes, ask Fern", None, Context(), agent_id=ENTITY_ID
+    )
+    assert result.response.speech["plain"]["speech"] == (
+        "They need water. Shall I turn the hose on?"
+    )
+    assert result.continue_conversation
+
+    await conversation.async_converse(
+        hass, "yes please", result.conversation_id, Context(), agent_id=ENTITY_ID
+    )
+    assert sent_body(aioclient_mock)["familiar"] == 9
 
 
 @pytest.fixture

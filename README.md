@@ -39,6 +39,9 @@ goes to the same Familiar. Say something like "ok thanks, I'm done" to finish, o
 after about 15 seconds of silence it goes back to waiting for the wake word. This needs a satellite that
 supports follow-up questions, and a decision model in Familiar's settings.
 
+If you reach the wrong Familiar, it can offer to pass your words on. Say yes, and the right one answers
+in its own voice, and hears what you say next if you're chatting or it asked you something.
+
 A Familiar acknowledges you straight away, with something like "On it" or "Let me check", and then
 answers. A fast text-to-speech service, such as xAI's voices, makes the acknowledgment worth having.
 

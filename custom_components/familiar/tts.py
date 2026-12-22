@@ -24,7 +24,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import FamiliarClient, FamiliarError
 from .const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
-from .speakers import speakers
+from .speakers import Conversation, speakers
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -104,19 +104,23 @@ class FamiliarTTSEntity(TextToSpeechEntity):
         self._attr_unique_id = f"{entry.entry_id}-tts"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)})
 
-    def _speaker(self) -> int:
-        """The Familiar answering the conversation being spoken for, or this entry's."""
+    def _conversation(self) -> Conversation | None:
+        """The conversation being spoken for, if a Familiar is answering it."""
         chat_log = current_chat_log.get()
-        found = chat_log and speakers(self.hass).get(chat_log.conversation_id)
-        return found or self._familiar_id
+        return chat_log and speakers(self.hass).conversation(chat_log.conversation_id)
+
+    def _speaker(self, conversation: Conversation | None, text: str) -> int:
+        """The Familiar that said `text` in `conversation`, or this entry's."""
+        return conversation.speaker(text) if conversation else self._familiar_id
 
     async def async_get_tts_audio(
         self, message: str, language: str, options: dict[str, Any]
     ) -> TtsAudioType:
         """Speak a whole message."""
+        familiar = self._speaker(self._conversation(), message.strip())
         try:
             audio = b"".join(
-                [chunk async for chunk in self._client.speak(message, self._speaker())]
+                [chunk async for chunk in self._client.speak(message, familiar)]
             )
         except FamiliarError as err:
             _LOGGER.warning("Familiar couldn't speak: %s", err)
@@ -134,16 +138,18 @@ class FamiliarTTSEntity(TextToSpeechEntity):
         Each piece's audio has one writer, its own task. `waiting` holds the
         pieces not yet played, in order, then None once there are no more; only
         `read` writes it. Only `audio` plays them, and frees a slot for another
-        piece as each ends. Nothing outlives the reply's audio.
+        piece as each ends. Nothing outlives the reply's audio. Each piece is in
+        the voice of the Familiar that said it, as one may hand over to another.
         """
-        familiar = self._speaker()
+        # As it is now: a later turn has its own.
+        conversation = self._conversation()
         # WAV is one header, then every piece as raw samples.
         wav = request.options.get(ATTR_PREFERRED_FORMAT) == "wav"
         waiting: asyncio.Queue[Sentence | None] = asyncio.Queue()
         slots = asyncio.Semaphore(1 + LOOKAHEAD)
         making: set[asyncio.Task[None]] = set()
 
-        async def make(text: str, sentence: Sentence) -> None:
+        async def make(text: str, familiar: int, sentence: Sentence) -> None:
             try:
                 async for chunk in self._client.speak(
                     text, familiar, "pcm" if wav else "mp3"
@@ -161,7 +167,10 @@ class FamiliarTTSEntity(TextToSpeechEntity):
                         await slots.acquire()
                         sentence: Sentence = asyncio.Queue()
                         waiting.put_nowait(sentence)
-                        making.add(self.hass.async_create_task(make(text, sentence)))
+                        familiar = self._speaker(conversation, text)
+                        making.add(
+                            self.hass.async_create_task(make(text, familiar, sentence))
+                        )
             finally:
                 waiting.put_nowait(None)
 
