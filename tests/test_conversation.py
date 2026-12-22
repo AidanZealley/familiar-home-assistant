@@ -298,3 +298,110 @@ async def test_an_answer_goes_to_the_familiar_that_asked(
 
     await converse("turn the hall light off", asked)
     assert sent_body(aioclient_mock)["familiar"] == 3
+
+
+@pytest.fixture
+def printy(aioclient_mock):
+    """Has Printy answer the next turns with some text, in a chat or not."""
+
+    def says(text: str, **done) -> None:
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(
+            TURNS_URL,
+            text=ndjson(
+                {"type": "familiar", "id": 7, "name": "Printy"},
+                {"type": "ack", "text": "Hmm."},
+                {"type": "say", "text": text},
+                {"type": "done", "outcome": "answered", **done},
+            ),
+        )
+
+    return says
+
+
+async def say(
+    hass: HomeAssistant, text: str, conversation_id: str | None = None
+) -> conversation.ConversationResult:
+    """Say `text` to the kitchen's satellite."""
+    return await conversation.async_converse(
+        hass,
+        text,
+        conversation_id,
+        Context(),
+        agent_id=ENTITY_ID,
+        satellite_id="assist_satellite.kitchen",
+    )
+
+
+async def test_a_chat_listens_after_every_reply_until_it_ends(
+    hass: HomeAssistant, setup_entry, aioclient_mock, printy
+) -> None:
+    """In a chat Home Assistant listens after replies that ask nothing, and what it
+    hears goes to the same Familiar, until the daemon says the chat is over."""
+    printy("Go on, then.", chat=True)
+    opened = await say(hass, "ask Printy if we can chat")
+    assert opened.continue_conversation
+    assert "chat" not in sent_body(aioclient_mock)
+
+    printy("PETG is tougher.", chat=True)
+    assert (await say(hass, "which filament?", opened.conversation_id)).continue_conversation
+    assert sent_body(aioclient_mock)["familiar"] == 7
+    assert sent_body(aioclient_mock)["chat"] is True
+
+    # Over, even if the last reply asks something.
+    printy("Bye. Same time tomorrow?")
+    ended = await say(hass, "thanks, I'm done", opened.conversation_id)
+    assert not ended.continue_conversation
+    assert sent_body(aioclient_mock)["chat"] is True
+
+    await say(hass, "hall light off", opened.conversation_id)
+    assert sent_body(aioclient_mock)["familiar"] == 3
+    assert "chat" not in sent_body(aioclient_mock)
+
+
+async def test_a_failed_turn_ends_the_chat(
+    hass: HomeAssistant, setup_entry, aioclient_mock, printy
+) -> None:
+    """An unreachable daemon isn't listened to again, nor the chat resumed later."""
+    printy("Go on, then.", chat=True)
+    opened = await say(hass, "ask Printy if we can chat")
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(TURNS_URL, exc=TimeoutError())
+    failed = await say(hass, "which filament?", opened.conversation_id)
+    assert not failed.continue_conversation
+
+    printy("Off.")
+    await say(hass, "hall light off", opened.conversation_id)
+    assert sent_body(aioclient_mock)["familiar"] == 3
+    assert "chat" not in sent_body(aioclient_mock)
+
+
+@pytest.mark.parametrize(
+    ("states", "familiar"),
+    [
+        (["responding", "idle", "listening", "processing"], 7),
+        (["responding", "listening", "processing"], 7),
+        (["responding", "idle", "listening", "idle", "listening", "processing"], 3),
+        (["responding", "idle", "listening", "unavailable", "idle"], 3),
+    ],
+    ids=["answered", "interrupted", "silence", "lost"],
+)
+@pytest.mark.parametrize(
+    ("reply", "done"), [("Go on.", {"chat": True}), ("Shall I?", {})], ids=["chat", "question"]
+)
+async def test_silence_ends_what_is_awaited(
+    hass: HomeAssistant, setup_entry, aioclient_mock, printy, states, familiar, reply, done
+) -> None:
+    """Once the satellite has listened and heard nothing, the next words, after its
+    wake word but in the same conversation, go to the entry's own Familiar."""
+    hass.states.async_set("assist_satellite.kitchen", "processing")
+    printy(reply, **done)
+    opened = await say(hass, "ask Printy")
+    assert opened.continue_conversation
+    for state in states:
+        hass.states.async_set("assist_satellite.kitchen", state)
+        await hass.async_block_till_done()
+
+    await say(hass, "hall light off", opened.conversation_id)
+    assert sent_body(aioclient_mock)["familiar"] == familiar
+    assert ("chat" in sent_body(aioclient_mock)) == (familiar == 7 and bool(done))
