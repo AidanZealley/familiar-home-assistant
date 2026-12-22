@@ -33,6 +33,12 @@ Name a Familiar to talk to it, as in "ask Printy how my print is going". Your Fa
 you mean, and that Familiar replies in the voice chosen in its profile in Familiar. Without a name, the
 Familiar you picked answers.
 
+To talk something over, say so: "I want to discuss the garden", or "ask Printy if we can chat about
+filament". The satellite then listens again after each reply, without its wake word, and what you say
+goes to the same Familiar. Say something like "ok thanks, I'm done" to finish, or just stop talking:
+after about 15 seconds of silence it goes back to waiting for the wake word. This needs a satellite that
+supports follow-up questions, and a decision model in Familiar's settings.
+
 A Familiar acknowledges you straight away, with something like "On it" or "Let me check", and then
 answers. A fast text-to-speech service, such as xAI's voices, makes the acknowledgment worth having.
 

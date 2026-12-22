@@ -88,30 +88,42 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
     ) -> conversation.ConversationResult:
         """Send the turn to the Familiar and stream its reply into the chat log."""
         # user_input.extra_system_prompt is ignored for now; it could be forwarded later.
+        awaited = speakers(self.hass).heard(chat_log.conversation_id)
+        chatting = awaited is not None and awaited.chat
         body = {
-            # The Familiar whose question this answers, as Home Assistant
-            # listens for one after a reply that asks, else this entry's own.
-            # Naming another Familiar still reaches it.
-            "familiar": speakers(self.hass).asking(chat_log.conversation_id)
-            or self._familiar_id,
+            # The Familiar this answers, as Home Assistant listens for more in
+            # a chat or after a reply that asks, else this entry's own. Naming
+            # another Familiar still reaches it.
+            "familiar": awaited.familiar if awaited else self._familiar_id,
             "text": user_input.text,
             "requestId": str(uuid4()),
         }
         if location := speaker_location(self.hass, user_input):
             body["location"] = location
+        if chatting:
+            body["chat"] = True
 
+        # The daemon's last line, unless the turn failed.
+        done: dict = {}
         async for _ in chat_log.async_add_delta_content_stream(
-            self.entity_id, self._reply_deltas(body, chat_log.conversation_id)
+            self.entity_id, self._reply_deltas(body, chat_log.conversation_id, done)
         ):
             pass
 
         result = conversation.async_get_result_from_chat_log(user_input, chat_log)
+        # Home Assistant listens again after a reply that asks something. In a
+        # chat it does after every reply, and not after the one that ends it.
+        chat = done.get("chat") is True
+        if chat or chatting:
+            result.continue_conversation = chat
         if result.continue_conversation:
-            speakers(self.hass).asked(chat_log.conversation_id)
+            speakers(self.hass).listen(
+                chat_log.conversation_id, user_input.satellite_id, chat
+            )
         return result
 
     async def _reply_deltas(
-        self, body: dict, conversation_id: str
+        self, body: dict, conversation_id: str, done: dict
     ) -> AsyncIterator[conversation.AssistantContentDeltaDict]:
         """Turn the Familiar's lines into assistant messages, one per tool round.
 
@@ -126,7 +138,8 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
         every reply: the acknowledgment is heard while the Familiar thinks, and
         all of it is spoken while this conversation can still say who is
         speaking, never from a clip Home Assistant cached for another Familiar.
-        The reply's text is what follows the acknowledgment.
+        The reply's text is what follows the acknowledgment. The daemon's last
+        line, which says whether to keep listening, is copied to `done`.
         """
         # The current message: none yet (or a tool call ended it), or one with text.
         message: Literal["none", "spoken"] = "none"
@@ -183,6 +196,9 @@ class FamiliarConversationEntity(conversation.ConversationEntity):
                 if line["type"] == "say":
                     for delta in say(line["text"]):
                         yield delta
+                    continue
+                if line["type"] == "done":
+                    done.update(line)
                     continue
                 for delta in call(line["id"], line["name"]):
                     yield delta
