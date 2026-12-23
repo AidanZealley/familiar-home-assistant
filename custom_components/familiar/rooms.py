@@ -126,6 +126,10 @@ async def listen(hass: HomeAssistant, room: str) -> str:
     except HomeAssistantError as err:
         _LOGGER.warning("Could not start listening on %s: %s", entity_id, err)
         return "unavailable"
+    except Exception:  # noqa: BLE001
+        # A satellite's own code, which can raise anything. Familiar is waiting.
+        _LOGGER.exception("Could not start listening on %s", entity_id)
+        return "unavailable"
     finally:
         unsubscribe()
     return "listening"
@@ -148,11 +152,14 @@ async def run(hass: HomeAssistant, entry: ConfigEntry) -> None:
     while True:
         try:
             async with client.voice_rooms() as connection:
-                delay = FIRST_RETRY
                 await serve(hass, connection)
+                delay = FIRST_RETRY
         except FamiliarError as err:
             # Also a Familiar from before it had displays.
             _LOGGER.debug("Not connected for displays: %s", err)
+        except Exception:  # noqa: BLE001
+            # Nothing else would connect again until the entry is reloaded.
+            _LOGGER.exception("Lost the connection for displays")
         await asyncio.sleep(delay)
         delay = min(delay * 2, LONGEST_RETRY)
 
@@ -191,6 +198,7 @@ async def serve(hass: HomeAssistant, connection: VoiceRooms) -> None:
         tracking.async_remove,
         hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, offer),
         hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, offer),
+        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, offer),
     ]
     tasks = {asyncio.create_task(send())}
     try:
