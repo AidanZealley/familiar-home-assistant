@@ -16,10 +16,42 @@ import aiohttp
 TURN_TIMEOUT = aiohttp.ClientTimeout(total=290)
 LIST_TIMEOUT = aiohttp.ClientTimeout(total=10)
 SPEECH_TIMEOUT = aiohttp.ClientTimeout(total=60)
+# How often a held connection is checked, in seconds.
+HEARTBEAT = 30
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class FamiliarError(Exception):
     """The daemon could not be reached or answered with an error."""
+
+
+class VoiceRooms:
+    """An open connection about the rooms that can listen."""
+
+    def __init__(self, socket: aiohttp.ClientWebSocketResponse) -> None:
+        """Wrap an open WebSocket."""
+        self._socket = socket
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """Send one message, if it's still open."""
+        try:
+            await self._socket.send_json(message)
+        except (aiohttp.ClientError, ConnectionError) as err:
+            _LOGGER.debug("Voice rooms message not sent: %s", err)
+
+    async def messages(self) -> AsyncIterator[dict[str, Any]]:
+        """Yield each `listen`, with its `id` and `room`, until it closes."""
+        async for frame in self._socket:
+            if frame.type is not aiohttp.WSMsgType.TEXT:
+                continue
+            message = json.loads(frame.data)
+            if (
+                message.get("type") == "listen"
+                and message.get("id")
+                and message.get("room")
+            ):
+                yield message
 
 
 class FamiliarClient:
@@ -59,6 +91,17 @@ class FamiliarClient:
         if not isinstance(familiars, list):
             raise FamiliarError("Unexpected response from /api/familiars")
         return familiars
+
+    @asynccontextmanager
+    async def voice_rooms(self) -> AsyncIterator[VoiceRooms]:
+        """Hold a connection that says which rooms can listen."""
+        try:
+            async with self._session.ws_connect(
+                f"{self._base_url}/api/voice/rooms", heartbeat=HEARTBEAT
+            ) as socket:
+                yield VoiceRooms(socket)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise FamiliarError(str(err) or type(err).__name__) from err
 
     async def stream_turn(self, body: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
         """Post one voice turn and yield each `familiar`, `ack`, `say`, `tool` and `done` line.
@@ -117,7 +160,6 @@ class FamiliarClient:
             raise FamiliarError(str(err) or type(err).__name__) from err
 
 
-_LOGGER = logging.getLogger(__name__)
 WEBHOOK_TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 
