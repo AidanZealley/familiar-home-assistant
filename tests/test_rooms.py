@@ -202,23 +202,6 @@ async def test_a_satellite_that_changes_device_changes_room(
     assert await soon(socket.receive_json()) == {"type": "rooms", "rooms": ["Office"]}
 
 
-async def test_leaves_out_rooms_familiar_would_refuse(
-    hass: HomeAssistant, daemon, monkeypatch, caplog
-) -> None:
-    """One bad name, or too many, doesn't cost the others."""
-    monkeypatch.setattr(rooms, "MOST_ROOMS", 2)
-    longest = "a" * 100
-    for index, area in enumerate(["Zoo", "Kitchen", longest, "🍳" * 51]):
-        add_satellite(hass, daemon.entry, f"echo{index}", area)
-    socket = await connect(hass, daemon)
-    assert await soon(socket.receive_json()) == {
-        "type": "rooms",
-        "rooms": ["Kitchen", "Zoo"],
-    }
-    assert longest in caplog.text
-    assert "🍳" in caplog.text
-
-
 async def test_connects_again_whatever_goes_wrong(
     hass: HomeAssistant, daemon, monkeypatch
 ) -> None:

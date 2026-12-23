@@ -47,10 +47,6 @@ LONGEST_RETRY = 60
 # up on this connection a little later, so an answer must come before that.
 LISTEN_TIMEOUT = 10
 
-# What Familiar takes. It refuses a whole list that breaks either.
-LONGEST_ROOM = 100
-MOST_ROOMS = 200
-
 # Named here rather than imported, as Assist satellites may not be set up.
 SATELLITE = "assist_satellite"
 START_CONVERSATION = 2
@@ -88,17 +84,6 @@ def satellites(hass: HomeAssistant) -> dict[str, list[State]]:
         ):
             by_area.setdefault(area, []).append(state)
     return by_area
-
-
-def rooms_to_offer(hass: HomeAssistant) -> tuple[list[str], list[str]]:
-    """Return the rooms with a satellite that Familiar takes, and the others."""
-    offered, refused = [], []
-    for room in sorted(satellites(hass)):
-        # Familiar trims it, and counts UTF-16 units, so an emoji is two.
-        length = len(room.strip().encode("utf-16-le")) // 2
-        fits = 0 < length <= LONGEST_ROOM and len(offered) < MOST_ROOMS
-        (offered if fits else refused).append(room)
-    return offered, refused
 
 
 async def listen(hass: HomeAssistant, room: str) -> str:
@@ -167,8 +152,8 @@ async def run(hass: HomeAssistant, entry: ConfigEntry) -> None:
     while True:
         try:
             async with client.voice_rooms() as connection:
-                delay = FIRST_RETRY
                 await serve(hass, connection)
+                delay = FIRST_RETRY
         except FamiliarError as err:
             # Also a Familiar from before it had displays.
             _LOGGER.debug("Not connected for displays: %s", err)
@@ -186,23 +171,11 @@ async def serve(hass: HomeAssistant, connection: VoiceRooms) -> None:
     """
     sending: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     offered: list[str] | None = None
-    refused: list[str] = []
 
     @callback
     def offer(_: Event | None = None) -> None:
-        nonlocal offered, refused
-        rooms, others = rooms_to_offer(hass)
-        if others != refused:
-            refused = others
-            if others:
-                _LOGGER.warning(
-                    "Displays can't talk in these areas, as Familiar takes %s of up to"
-                    " %s characters: %s",
-                    MOST_ROOMS,
-                    LONGEST_ROOM,
-                    ", ".join(others),
-                )
-        if rooms != offered:
+        nonlocal offered
+        if (rooms := sorted(satellites(hass))) != offered:
             offered = rooms
             sending.put_nowait({"type": "rooms", "rooms": rooms})
 
