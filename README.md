@@ -47,6 +47,18 @@ answers. A fast text-to-speech service, such as xAI's voices, makes the acknowle
 
 Set the area of each voice satellite's device so the Familiar knows where you're speaking from.
 
+## Talk from a display
+
+A screen showing Familiar's displays page can have a **Talk** button, which makes the satellite in that
+room chime and listen without its wake word. What you say goes to the Familiar on the screen.
+
+There's nothing to turn on. This integration tells Familiar which areas have a satellite that can start a
+conversation, for as long as Home Assistant is running, and Familiar shows the button on displays
+whose location is one of them. Use a satellite whose assistant has your Familiar as its **Conversation
+agent**. If an area has several, the first that isn't busy listens.
+
+If the chime plays but nothing listens, check that the satellite's microphone isn't muted.
+
 ## Send updates to Familiar
 
 1. Open Familiar at an address Home Assistant can reach. Under **Settings → Webhooks**, add a

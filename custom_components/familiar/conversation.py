@@ -11,18 +11,14 @@ from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import (
-    area_registry as ar,
-    device_registry as dr,
-    entity_registry as er,
-    llm,
-)
+from homeassistant.helpers import llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import FamiliarClient, FamiliarError
 from .const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
+from .rooms import device_area, satellite_area
 from .speakers import speakers
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,17 +39,9 @@ def speaker_location(
     hass: HomeAssistant, user_input: conversation.ConversationInput
 ) -> str | None:
     """Return the name of the area the person is speaking from, if known."""
-    device_id = user_input.device_id
-    if device_id is None and user_input.satellite_id is not None:
-        satellite = er.async_get(hass).async_get(user_input.satellite_id)
-        device_id = satellite.device_id if satellite else None
-    if device_id is None:
-        return None
-    device = dr.async_get(hass).async_get(device_id)
-    if device is None or device.area_id is None:
-        return None
-    area = ar.async_get(hass).async_get_area(device.area_id)
-    return area.name if area else None
+    if user_input.device_id is None and user_input.satellite_id is not None:
+        return satellite_area(hass, user_input.satellite_id)
+    return device_area(hass, user_input.device_id)
 
 
 class FamiliarConversationEntity(conversation.ConversationEntity):

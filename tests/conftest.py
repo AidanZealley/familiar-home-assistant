@@ -5,6 +5,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.familiar import rooms
 from custom_components.familiar.const import CONF_BASE_URL, CONF_FAMILIAR_ID, DOMAIN
 
 BASE_URL = "http://100.64.0.1:3000"
@@ -21,6 +22,13 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 async def setup_homeassistant(hass: HomeAssistant) -> None:
     """Set up the core integration that conversation relies on."""
     assert await async_setup_component(hass, "homeassistant", {})
+
+
+@pytest.fixture(autouse=True)
+def no_rooms_connection(request: pytest.FixtureRequest, monkeypatch) -> None:
+    """Hold no connection to Familiar, except in tests that have one to connect to."""
+    if "daemon" not in request.fixturenames:
+        monkeypatch.setattr(rooms, "setup", lambda hass, entry: None)
 
 
 @pytest.fixture
