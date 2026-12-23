@@ -47,6 +47,10 @@ LONGEST_RETRY = 60
 # up on this connection a little later, so an answer must come before that.
 LISTEN_TIMEOUT = 10
 
+# What Familiar takes. It refuses a whole list that breaks either.
+LONGEST_ROOM = 100
+MOST_ROOMS = 200
+
 # Named here rather than imported, as Assist satellites may not be set up.
 SATELLITE = "assist_satellite"
 START_CONVERSATION = 2
@@ -84,6 +88,17 @@ def satellites(hass: HomeAssistant) -> dict[str, list[State]]:
         ):
             by_area.setdefault(area, []).append(state)
     return by_area
+
+
+def rooms_to_offer(hass: HomeAssistant) -> tuple[list[str], list[str]]:
+    """Return the rooms with a satellite that Familiar takes, and the others."""
+    offered, refused = [], []
+    for room in sorted(satellites(hass)):
+        # Familiar trims it, and counts UTF-16 units, so an emoji is two.
+        length = len(room.strip().encode("utf-16-le")) // 2
+        fits = 0 < length <= LONGEST_ROOM and len(offered) < MOST_ROOMS
+        (offered if fits else refused).append(room)
+    return offered, refused
 
 
 async def listen(hass: HomeAssistant, room: str) -> str:
@@ -126,6 +141,10 @@ async def listen(hass: HomeAssistant, room: str) -> str:
     except HomeAssistantError as err:
         _LOGGER.warning("Could not start listening on %s: %s", entity_id, err)
         return "unavailable"
+    except Exception:  # noqa: BLE001
+        # A satellite's own code, which can raise anything. Familiar is waiting.
+        _LOGGER.exception("Could not start listening on %s", entity_id)
+        return "unavailable"
     finally:
         unsubscribe()
     return "listening"
@@ -153,6 +172,9 @@ async def run(hass: HomeAssistant, entry: ConfigEntry) -> None:
         except FamiliarError as err:
             # Also a Familiar from before it had displays.
             _LOGGER.debug("Not connected for displays: %s", err)
+        except Exception:  # noqa: BLE001
+            # Nothing else would connect again until the entry is reloaded.
+            _LOGGER.exception("Lost the connection for displays")
         await asyncio.sleep(delay)
         delay = min(delay * 2, LONGEST_RETRY)
 
@@ -164,11 +186,23 @@ async def serve(hass: HomeAssistant, connection: VoiceRooms) -> None:
     """
     sending: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     offered: list[str] | None = None
+    refused: list[str] = []
 
     @callback
     def offer(_: Event | None = None) -> None:
-        nonlocal offered
-        if (rooms := sorted(satellites(hass))) != offered:
+        nonlocal offered, refused
+        rooms, others = rooms_to_offer(hass)
+        if others != refused:
+            refused = others
+            if others:
+                _LOGGER.warning(
+                    "Displays can't talk in these areas, as Familiar takes %s of up to"
+                    " %s characters: %s",
+                    MOST_ROOMS,
+                    LONGEST_ROOM,
+                    ", ".join(others),
+                )
+        if rooms != offered:
             offered = rooms
             sending.put_nowait({"type": "rooms", "rooms": rooms})
 
@@ -191,6 +225,7 @@ async def serve(hass: HomeAssistant, connection: VoiceRooms) -> None:
         tracking.async_remove,
         hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, offer),
         hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, offer),
+        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, offer),
     ]
     tasks = {asyncio.create_task(send())}
     try:

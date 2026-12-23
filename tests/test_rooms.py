@@ -162,6 +162,7 @@ async def test_starts_an_idle_satellite(hass: HomeAssistant, daemon) -> None:
     [
         ("Garage", None, "unavailable"),
         ("Kitchen", HomeAssistantError("No"), "unavailable"),
+        ("Kitchen", KeyError("a bug in the satellite's own code"), "unavailable"),
         # Its microphone is off: it chimes and goes back to idle.
         ("Kitchen", None, "no-response"),
     ],
@@ -186,3 +187,63 @@ async def test_says_why_it_is_not_listening(
         "id": "a",
         "reason": reason,
     }
+
+
+async def test_a_satellite_that_changes_device_changes_room(
+    hass: HomeAssistant, daemon
+) -> None:
+    """Its room is its device's, whichever that now is."""
+    echo = add_satellite(hass, daemon.entry, "echo", "Kitchen")
+    add_satellite(hass, daemon.entry, "speaker", "Office", features=1)
+    socket = await connect(hass, daemon)
+    await soon(socket.receive_json())
+    office = dr.async_get(hass).async_get_device(identifiers={("test", "speaker")})
+    er.async_get(hass).async_update_entity(echo, device_id=office.id)
+    assert await soon(socket.receive_json()) == {"type": "rooms", "rooms": ["Office"]}
+
+
+async def test_leaves_out_rooms_familiar_would_refuse(
+    hass: HomeAssistant, daemon, monkeypatch, caplog
+) -> None:
+    """One bad name, or too many, doesn't cost the others."""
+    monkeypatch.setattr(rooms, "MOST_ROOMS", 2)
+    longest = "a" * 100
+    for index, area in enumerate(["Zoo", "Kitchen", longest, "🍳" * 51]):
+        add_satellite(hass, daemon.entry, f"echo{index}", area)
+    socket = await connect(hass, daemon)
+    assert await soon(socket.receive_json()) == {
+        "type": "rooms",
+        "rooms": ["Kitchen", "Zoo"],
+    }
+    assert longest in caplog.text
+    assert "🍳" in caplog.text
+
+
+async def test_connects_again_whatever_goes_wrong(
+    hass: HomeAssistant, daemon, monkeypatch
+) -> None:
+    """Messages it doesn't know are passed over, and an unexpected error only
+    costs that connection."""
+    add_satellite(hass, daemon.entry, "echo", "Kitchen")
+    socket = await connect(hass, daemon)
+    await soon(socket.receive_json())
+    for message in (None, [], {"type": "listen", "id": 1, "room": "Kitchen"}):
+        await socket.send_json(message)
+    await socket.send_json({"type": "listen", "id": "a", "room": "Garage"})
+    assert (await soon(socket.receive_json()))["id"] == "a"
+
+    real, broken = rooms.serve, [True]
+
+    async def serve(*args) -> None:
+        if broken:
+            broken.pop()
+            raise AttributeError("unexpected")
+        await real(*args)
+
+    monkeypatch.setattr(rooms, "serve", serve)
+    await socket.close()
+    dropped = await soon(daemon.connections.get())
+    # Closing waits for this end to hear of it, as Familiar's does.
+    await soon(dropped.receive())
+    again = await soon(daemon.connections.get())
+    assert (await soon(again.receive_json()))["rooms"] == ["Kitchen"]

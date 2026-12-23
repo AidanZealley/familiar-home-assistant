@@ -45,13 +45,9 @@ class VoiceRooms:
         async for frame in self._socket:
             if frame.type is not aiohttp.WSMsgType.TEXT:
                 continue
-            message = json.loads(frame.data)
-            if (
-                message.get("type") == "listen"
-                and message.get("id")
-                and message.get("room")
-            ):
-                yield message
+            match json.loads(frame.data):
+                case {"type": "listen", "id": str(), "room": str()} as message:
+                    yield message
 
 
 class FamiliarClient:
